@@ -20,13 +20,41 @@ document.addEventListener('DOMContentLoaded', () => {
     records: [], current: null, goals: {}, profile: 'あなた', groups: [], selectedGroup: '',
     reminder: { enabled: false, time: '08:00' }, likes: 0, shared: {},
   };
-  let state;
-  try { state = { ...defaults, ...JSON.parse(localStorage.getItem(STORE) || '{}') }; }
-  catch { state = { ...defaults }; }
+  function freshState() {
+    return {
+      ...defaults,
+      activities: defaults.activities.map((activity) => ({ ...activity })),
+      records: [], current: null, goals: {}, groups: [], selectedGroup: '',
+      reminder: { ...defaults.reminder }, shared: {}, remoteUser: null,
+    };
+  }
+  function readStoredState() {
+    try { return { ...freshState(), ...JSON.parse(localStorage.getItem(STORE) || '{}') }; }
+    catch { return freshState(); }
+  }
+  let state = readStoredState();
   let selectedDate = dayKey();
   let toastTimer;
 
   function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+  function activateAccount(user, preserveAnonymous = false) {
+    const previousId = state.remoteUser?.id || '';
+    if ((previousId && previousId !== user.id) || (!previousId && !preserveAnonymous)) state = freshState();
+    state.remoteUser = { id: user.id, display_name: user.display_name };
+    state.profile = user.display_name;
+    save();
+  }
+  function clearDeviceState() {
+    for (const key of Object.keys(localStorage)) {
+      if (key === STORE || key.startsWith(`${STORE}:`)) localStorage.removeItem(key);
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    sessionToken = '';
+    state = freshState();
+    save();
+    renderAll();
+    setConnection(false);
+  }
   async function api(path, options = {}) {
     if (!API_ROOT) throw new Error('共有APIがまだ接続されていません');
     const response = await fetch(`${API_ROOT}${path}`, {
@@ -34,13 +62,25 @@ document.addEventListener('DOMContentLoaded', () => {
       headers: { 'content-type': 'application/json', ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {}), ...(options.headers || {}) },
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `API error (${response.status})`);
+    if (!response.ok) {
+      const messages = {
+        rate_limited: '操作が多すぎます。1分ほど待ってからもう一度試してください。',
+        rate_limit_unavailable: '保護機能の準備中です。時間をおいて試してください。',
+        group_limit_reached: '参加できるグループ数の上限（50）に達しています。',
+        group_full: 'このグループはメンバー上限（100人）に達しています。',
+      };
+      const error = new Error(messages[data.error] || data.error || `API error (${response.status})`);
+      error.code = data.error;
+      error.status = response.status;
+      throw error;
+    }
     return data;
   }
   function accountReady() { return Boolean(sessionToken && API_ROOT); }
   function setConnection(connected) {
     $('#connection-label').textContent = connected ? 'グループ同期中' : (API_ROOT ? '端末内保存 · 未接続' : '端末内保存');
     $('#account-status').textContent = connected ? '同期アカウント接続中' : '未接続';
+    $('#account-logout').hidden = !connected;
     $('#account-action').textContent = connected ? '復旧コードを使って別端末へ移行' : '共有アカウントを作成 / 復旧';
   }
   async function syncRecord(record) {
@@ -80,14 +120,15 @@ document.addEventListener('DOMContentLoaded', () => {
     save(); renderAll();
   }
   async function uploadLocalData() {
-    const records = [...state.records];
-    if (state.current) {
-      const now = new Date(); records.push({ id: state.current.id || crypto.randomUUID(), name: state.current.name, start: state.current.start, end: now.toISOString(), effective: state.current.effective });
+    if (!accountReady()) return;
+    for (const record of state.records) {
+      await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) });
     }
-    for (const record of records) await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) });
     for (const [key, text] of Object.entries(state.goals)) {
       const [period, ...parts] = key.split(':');
-      if (['day', 'week', 'month'].includes(period) && text) await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: parts.join(':'), text }) });
+      if (['day', 'week', 'month'].includes(period) && text) {
+        await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: parts.join(':'), text }) });
+      }
     }
   }
   function showRecoveryCode(code) {
@@ -110,11 +151,23 @@ document.addEventListener('DOMContentLoaded', () => {
       const recovery = String(data.get('recovery_code') || '').trim();
       const displayName = String(data.get('display_name') || '').trim() || 'あなた';
       try {
+        if (accountReady()) {
+          try {
+            const current = await api('/v1/me');
+            activateAccount(current.user);
+            await uploadLocalData();
+          } catch (currentError) {
+            if (currentError.code !== 'authentication_required') throw currentError;
+            sessionToken = '';
+            localStorage.removeItem(TOKEN_KEY);
+          }
+        }
         const result = recovery
           ? await api('/v1/recover', { method: 'POST', body: JSON.stringify({ recovery_code: recovery }) })
           : await api('/v1/accounts', { method: 'POST', body: JSON.stringify({ display_name: displayName }) });
+        activateAccount(result.user, !recovery);
         sessionToken = result.session_token; localStorage.setItem(TOKEN_KEY, sessionToken);
-        state.profile = result.user.display_name; state.remoteUser = result.user; $('#display-name').value = state.profile; save(); setConnection(true);
+        $('#display-name').value = state.profile; setConnection(true);
         showRecoveryCode(result.recovery_code);
         return false;
       } catch (error) { notify(`接続できません: ${error.message}`); return false; }
@@ -164,8 +217,8 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast.classList.remove('is-visible'), 2400);
   }
-  function openModal(title, subtitle, formHtml, onSubmit) {
-    $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">${escapeHtml(title)}</h2>${subtitle ? `<p class="modal-subtitle">${escapeHtml(subtitle)}</p>` : ''}<form class="modal-form" id="active-modal-form">${formHtml}<div class="modal-actions"><button class="button button-outline" type="button" data-close-modal>キャンセル</button><button class="button button-primary" type="submit">保存</button></div></form>`;
+  function openModal(title, subtitle, formHtml, onSubmit, submitLabel = '保存') {
+    $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">${escapeHtml(title)}</h2>${subtitle ? `<p class="modal-subtitle">${escapeHtml(subtitle)}</p>` : ''}<form class="modal-form" id="active-modal-form">${formHtml}<div class="modal-actions"><button class="button button-outline" type="button" data-close-modal>キャンセル</button><button class="button button-primary" type="submit">${escapeHtml(submitLabel)}</button></div></form>`;
     $('#modal-backdrop').hidden = false;
     const first = $('#active-modal-form input, #active-modal-form textarea, #active-modal-form select');
     first?.focus();
@@ -176,6 +229,22 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   function closeModal() { $('#modal-backdrop').hidden = true; $('#modal-content').replaceChildren(); }
+  function openLogoutModal() {
+    openModal('この端末からログアウト', 'ログアウトすると、この端末に保存された記録・目標・ログイン情報を消去します。同期済みの記録はアカウントに残ります。', '<p class="modal-alert">未同期の記録を先に同期します。同期できない場合はログアウトを中止します。</p>', async () => {
+      try {
+        endCurrent();
+        save();
+        await uploadLocalData();
+        try { await api('/v1/session', { method: 'DELETE' }); }
+        catch (error) { if (error.code !== 'authentication_required') throw error; }
+        clearDeviceState();
+        notify('この端末からログアウトしました');
+      } catch (error) {
+        notify(`同期できず、ログアウトを中止しました: ${error.message}`);
+        return false;
+      }
+    }, 'ログアウトして消去');
+  }
   function textField(label, name, value = '', placeholder = '') {
     return `<label class="field-label" for="field-${name}">${escapeHtml(label)}</label><input class="text-input" id="field-${name}" name="${name}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" maxlength="80" required>`;
   }
@@ -210,7 +279,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try { picker.showPicker(); return; } catch { /* fall through for browsers that reject showPicker */ }
     }
     openModal('表示日を選ぶ', '', `<label class="field-label" for="display-date">日付</label>
-      <input class="text-input" id="display-date" type="date" name="date" value="${selectedDate}" required>`,
+      <input class="text-input" id="display-date" type="date" name="date" value="${escapeHtml(selectedDate)}" required>`,
     (data) => selectDate(data.get('date')));
   }
   function displayDate() {
@@ -279,7 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const active = activity.id === activeId;
       return `<button class="activity-button ${active ? 'is-active' : ''}" type="button" data-start-activity="${escapeHtml(activity.name)}" data-activity-id="${escapeHtml(activity.id)}" data-effective="${activity.effective}" aria-pressed="${active}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong></button>`;
     }).join('');
-    $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${activity.id}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${activity.id}">削除</button></div>`).join('');
+    $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${escapeHtml(activity.id)}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${escapeHtml(activity.id)}">削除</button></div>`).join('');
   }
   function recordsForDate() {
     const list = state.records.filter((r) => r.date === selectedDate).map((r) => ({ ...r, live: false }));
@@ -369,7 +438,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function renderGroups() {
     const switcher = $('#group-switcher');
-    switcher.innerHTML = state.groups.map((g) => `<button class="group-pill ${g.id === state.selectedGroup ? 'is-active' : ''}" data-select-group="${g.id}">${escapeHtml(g.name)}</button>`).join('');
+    switcher.innerHTML = state.groups.map((g) => `<button class="group-pill ${g.id === state.selectedGroup ? 'is-active' : ''}" data-select-group="${escapeHtml(g.id)}">${escapeHtml(g.name)}</button>`).join('');
     const group = state.groups.find((g) => g.id === state.selectedGroup) || state.groups[0];
     if (group) state.selectedGroup = group.id;
     $('#group-empty-card').classList.toggle('is-hidden', Boolean(group));
@@ -393,19 +462,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const left = Math.max(0, start / 1440 * 100); const width = Math.max(1, (end - start) / 1440 * 100);
         return `<span style="margin-left:${left}%;width:${width}%" title="${escapeHtml(r.activity_name || r.name)}"></span>`;
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
-      const like = !own && shared ? `<button class="like-button" data-like-group="${group.id}" data-like-user="${m.id}">${inlineIcon('heart')} いいね</button>` : '';
-      const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${group.id}" data-user-id="${m.id}">メンバーを削除</button>` : '';
+      const like = !own && shared ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
+      const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? '今日の記録' : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${group.id}">招待</button>` : ''}</div>
-      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${group.id}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
-      <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${group.id}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
-      <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${group.id}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
+    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">招待</button>` : ''}</div>
+      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
+      <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
+      <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
       <p class="group-policy">目標はメンバーに共有されます。過去の記録とARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     save(); renderSharingSettings();
   }
   function renderSharingSettings() {
-    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>過去のタイムラインとARCを共有</small></span><input type="checkbox" data-share-toggle="${g.id}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
+    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>過去のタイムラインとARCを共有</small></span><input type="checkbox" data-share-toggle="${escapeHtml(g.id)}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
   }
   function createGroup() {
     if (!accountReady()) return requireAccount(createGroup);
@@ -498,6 +567,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#save-reminder-button').addEventListener('click', () => { state.reminder = { enabled: $('#notifications-enabled').checked, time: $('#reminder-time').value }; save(); notify('通知設定を保存したよ'); });
   $('#profile-button').addEventListener('click', () => { document.querySelector('[data-screen="settings"]').click(); $('#display-name').focus({ preventScroll: true }); });
   $('#account-action').addEventListener('click', openAccountModal);
+  $('#account-logout').addEventListener('click', openLogoutModal);
   $('#modal-close').addEventListener('click', closeModal);
   $('#modal-backdrop').addEventListener('click', (event) => { if (event.target.id === 'modal-backdrop' || event.target.closest('[data-close-modal]')) closeModal(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
@@ -537,7 +607,18 @@ document.addEventListener('DOMContentLoaded', () => {
   renderAll();
   setConnection(accountReady());
   if (accountReady()) {
-    api('/v1/me').then((result) => { state.remoteUser = result.user; state.profile = result.user.display_name; $('#display-name').value = state.profile; save(); setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch(() => { sessionToken = ''; localStorage.removeItem(TOKEN_KEY); setConnection(false); });
+    api('/v1/me').then((result) => {
+      activateAccount(result.user);
+      $('#display-name').value = state.profile;
+      setConnection(true);
+      return uploadLocalData();
+    }).then(() => refreshGroups(false)).catch((error) => {
+      setConnection(false);
+      if (error.code === 'authentication_required' || error.status === 401) {
+        sessionToken = '';
+        localStorage.removeItem(TOKEN_KEY);
+      }
+    });
   }
   setInterval(() => { if (state.current) updateActivityClock(); }, 1000);
   setInterval(() => { if (selectedDate === dayKey()) renderTimeline(); }, 15000);
