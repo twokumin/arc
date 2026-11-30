@@ -1,0 +1,11 @@
+{
+  "name": "ARC",
+  "short_name": "ARC",
+  "description": "自分にとって有効な時間を記録し、仲間と24時間の過ごし方を共有する。",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101519",
+  "theme_color": "#101519"
+}
