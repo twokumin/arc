@@ -592,3 +592,154 @@ select:focus-visible,
 .goal-empty-mark .ui-icon,
 .period-goal .ui-icon { width: 16px; height: 16px; }
 .activity-icon .ui-icon { width: 20px; height: 20px; }
+
+/* Editorial hierarchy: make the active day and its record read as one unit. */
+#app-main { padding-top: 20px; }
+.date-row { margin-bottom: 16px; }
+.eyebrow {
+  color: #a9b4bb;
+  font-size: 11px;
+  letter-spacing: .12em;
+}
+h1 { font-size: clamp(27px, 6vw, 36px); letter-spacing: -.055em; }
+h2 { letter-spacing: -.035em; }
+
+.current-card {
+  padding: 16px 18px 13px;
+  border: 0;
+  border-left: 3px solid #b9f36b;
+  border-radius: 0;
+  background: #171e24;
+}
+.current-card.is-running { border-left-color: #b9f36b; }
+.current-content { padding: 14px 0 13px; }
+.current-content h2 { font-size: clamp(22px, 5vw, 30px); }
+.current-time { font-size: clamp(21px, 5vw, 28px); }
+
+.arc-summary {
+  grid-template-columns: minmax(0, 1.2fr) minmax(140px, .8fr);
+  gap: 0;
+  margin: 18px 0 4px;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+}
+.arc-score-panel,
+.arc-side-stats {
+  min-height: 104px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.arc-score-panel { padding: 16px 12px 13px 2px; }
+.arc-score-heading h2 {
+  font-size: clamp(42px, 12vw, 58px);
+  line-height: .95;
+  letter-spacing: -.09em;
+}
+.arc-score-heading h2 small { font-size: 12px; letter-spacing: .12em; }
+.arc-score-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  font-size: 11px;
+  color: #bdc7cc;
+}
+.arc-side-stats {
+  align-self: center;
+  min-height: 72px;
+  padding: 8px 0;
+  border-left: 1px solid var(--line-strong);
+}
+.mini-stat { gap: 3px; }
+.mini-stat-label { color: #a9b4bb; font-size: 11px; }
+.mini-stat strong { font-size: 21px; }
+
+.goal-card,
+.settings-card {
+  padding: 17px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+}
+.goal-card { margin: 12px 0 22px; }
+.goal-heading-row h2,
+.section-heading-row h2 { font-size: 20px; }
+.goal-content { min-height: 60px; }
+.period-goal {
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+}
+.period-goal + .period-goal { border-left: 1px solid var(--line-strong); }
+
+.activity-section { margin-bottom: 24px; }
+.activity-grid { gap: 0; border-top: 1px solid var(--line-strong); }
+.activity-button {
+  min-height: 94px;
+  padding: 12px 9px;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.activity-button + .activity-button { border-left: 1px solid var(--line-strong); }
+.activity-button:hover { transform: none; background: #171e24; }
+.activity-button.is-active {
+  background: #202c20;
+  box-shadow: inset 0 -3px 0 #b9f36b;
+}
+.activity-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #26332a;
+}
+.activity-name { margin-top: 8px; font-size: 14px; }
+.activity-sub { font-size: 11px; }
+.add-activity-button { margin-top: 10px; }
+
+.timeline-section {
+  margin: 18px -16px 22px;
+  padding: 20px 16px 18px;
+  border-top: 2px solid #b9f36b;
+  border-bottom: 0;
+  background: #131a20;
+}
+.timeline-title-row h2 { font-size: 25px; }
+.timeline-wrap { margin-top: 6px; }
+.timeline-track {
+  border-left: 2px solid rgba(185, 243, 107, .72);
+  background: repeating-linear-gradient(to bottom, transparent 0, transparent calc(4.1666% - 1px), rgba(222, 236, 245, .14) calc(4.1666% - 1px), rgba(222, 236, 245, .14) 4.1666%);
+}
+.timeline-block {
+  left: 7px;
+  right: 4px;
+  border-left-width: 4px;
+  border-radius: 3px;
+  padding: 5px 9px;
+}
+.timeline-block.is-live { box-shadow: inset 0 0 0 1px rgba(185, 243, 107, .55); }
+.timeline-note { margin-top: 13px; }
+
+.daily-likes-card {
+  padding: 15px 2px;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+}
+
+@media (max-width: 480px) {
+  #app-main { padding-top: 17px; }
+  .date-row { gap: 10px; }
+  .arc-summary { grid-template-columns: minmax(0, 1.05fr) minmax(130px, .95fr); }
+  .arc-score-panel { padding-right: 8px; }
+  .arc-score-foot { gap: 6px; font-size: 10px; }
+  .arc-side-stats { padding-inline: 4px; }
+  .activity-button { min-height: 94px; }
+  .activity-name { font-size: 12px; }
+  .timeline-section { margin-inline: -16px; padding-inline: 14px; }
+}
