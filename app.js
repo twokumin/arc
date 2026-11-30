@@ -6,6 +6,8 @@ if (window.top !== window.self) {
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+  const activityGrid = $('#activity-grid');
+  const ACTIVITY_PAGE_SIZE = 7;
   const STORE = 'arc-prototype-v2';
   const SYNC_STORE_PREFIX = `${STORE}:sync:`;
   const FIRST_SETUP_KEY = 'arc-first-setup-v1';
@@ -47,6 +49,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   let state = readStoredState(STORE);
   let selectedDate = dayKey();
+  let activityPage = 0;
+  let activityPagesMarkup = '';
   let recordDayRequest = 0;
   let recordDayStatus = '';
   let statsView = 'week';
@@ -60,8 +64,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function syncStoreKey(userId) { return `${SYNC_STORE_PREFIX}${userId}`; }
   function loadSyncState(userId) {
-    try { return { records: {}, goals: {}, ...JSON.parse(localStorage.getItem(syncStoreKey(userId)) || '{}') }; }
-    catch { return { records: {}, goals: {} }; }
+    const sync = { records: {}, goals: {}, deletedRecordIds: [] };
+    try { return { ...sync, ...JSON.parse(localStorage.getItem(syncStoreKey(userId)) || '{}') }; }
+    catch { return sync; }
   }
   function save() {
     localStorage.setItem(STORE, JSON.stringify(state));
@@ -101,6 +106,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function goalSignature(period, key, text) { return JSON.stringify([period, key, String(text)]); }
   function markRecordSynced(userId, record) {
     const sync = loadSyncState(userId);
+    if (sync.deletedRecordIds.includes(record.id)) return;
     sync.records[record.id] = recordSignature(record);
     localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
   }
@@ -320,11 +326,16 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#account-logout').hidden = !connected;
   }
   async function syncRecord(record) {
-    if (!accountReady()) return;
     const userId = state.remoteUser?.id;
+    if (!accountReady() || !userId) return;
+    const token = sessionToken;
     try {
-      await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
-      if (userId) markRecordSynced(userId, record);
+      const result = await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
+      if (token !== sessionToken || userId !== state.remoteUser?.id) return;
+      if (result.deleted) {
+        applyRecordDeletion(record.id, userId);
+        notify('この記録は別の端末で削除済みです。');
+      } else markRecordSynced(userId, record);
     }
     catch (error) { notify(`記録は端末に保存済み。同期できません: ${error.message}`); }
   }
@@ -383,12 +394,18 @@ document.addEventListener('DOMContentLoaded', () => {
   async function pullRemoteData() {
     if (!accountReady()) return;
     const userId = state.remoteUser?.id;
+    const token = sessionToken;
+    const isCurrent = () => token === sessionToken && userId === state.remoteUser?.id;
+    const recordsAtRequest = new Map(state.records.map((record) => [record.id, record]));
     const today = new Date(); const from = new Date(today); from.setDate(today.getDate() - 364);
     const query = new URLSearchParams({ from: dayKey(from), to: dayKey(today), tz_offset: String(today.getTimezoneOffset()) });
     const result = await api(`/v1/records?${query}`);
-    mergeRemoteRecords(result.records, userId);
+    if (!isCurrent()) return;
+    mergeRemoteRecords(result, userId, recordsAtRequest);
+    save();
     for (const period of ['day', 'week', 'month']) {
       const key = periodKey(period); const value = await api(`/v1/goals?${new URLSearchParams({ period, period_key: key })}`);
+      if (!isCurrent()) return;
       if (value.text) {
         state.goals[`${period}:${key}`] = value.text;
         if (userId) markGoalSynced(userId, period, key, value.text);
@@ -396,10 +413,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     save(); renderAll();
   }
-  function mergeRemoteRecords(records, userId, recordsAtRequest = null) {
-    const byId = new Map(state.records.map((record) => [record.id, record]));
+  function mergeRemoteRecords({ records = [], deleted_record_ids: deleted = [] }, userId, recordsAtRequest = null) {
     const sync = userId ? loadSyncState(userId) : null;
+    const deletedIds = new Set(sync?.deletedRecordIds);
+    for (const id of deleted) {
+      deletedIds.add(id);
+      if (sync) delete sync.records[id];
+    }
+    const byId = new Map(state.records.filter((record) => !deletedIds.has(record.id)).map((record) => [record.id, record]));
     for (const row of records) {
+      if (deletedIds.has(row.id)) continue;
       const local = byId.get(row.id);
       if (recordsAtRequest && local
         && (local !== recordsAtRequest.get(row.id) || recordSignature(local) !== sync?.records[row.id])) continue;
@@ -408,18 +431,29 @@ document.addEventListener('DOMContentLoaded', () => {
       if (sync) sync.records[row.id] = recordSignature(record);
     }
     state.records = [...byId.values()];
-    if (sync) localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+    if (sync) {
+      sync.deletedRecordIds = [...deletedIds];
+      localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+    }
+  }
+  function applyRecordDeletion(id, userId) {
+    mergeRemoteRecords({ deleted_record_ids: [id] }, userId);
+    save();
+    renderTimeline();
+    renderGroups();
+    if ($('#screen-stats').classList.contains('is-active')) renderStats();
   }
   async function refreshRecordDay(date, request) {
     const token = sessionToken;
+    const userId = state.remoteUser?.id;
     const recordsAtRequest = new Map(state.records.map((record) => [record.id, record]));
-    const isCurrent = () => request === recordDayRequest && token === sessionToken;
+    const isCurrent = () => request === recordDayRequest && token === sessionToken && userId === state.remoteUser?.id;
     const offset = new Date(`${date}T00:00:00`).getTimezoneOffset();
     const query = new URLSearchParams({ date, tz_offset: String(offset) });
     try {
       const result = await api(`/v1/records?${query}`);
       if (!isCurrent()) return;
-      mergeRemoteRecords(result.records, state.remoteUser?.id, recordsAtRequest);
+      mergeRemoteRecords(result, userId, recordsAtRequest);
       save();
       recordDayStatus = '';
     } catch {
@@ -429,16 +463,23 @@ document.addEventListener('DOMContentLoaded', () => {
     renderTimeline();
     renderGroups();
   }
+  function refreshSelectedRecordDay() {
+    if (accountReady() && state.remoteUser?.id) return refreshRecordDay(selectedDate, ++recordDayRequest);
+  }
   async function uploadLocalData() {
     const userId = state.remoteUser?.id;
     if (!accountReady() || !userId) return;
+    const token = sessionToken;
+    const isCurrent = () => token === sessionToken && userId === state.remoteUser?.id;
     const sync = loadSyncState(userId);
+    const deletedIds = new Set(sync.deletedRecordIds);
     for (const record of state.records) {
       const signature = recordSignature(record);
-      if (sync.records[record.id] === signature) continue;
-      await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
-      sync.records[record.id] = signature;
-      localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+      if (deletedIds.has(record.id) || sync.records[record.id] === signature) continue;
+      const result = await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
+      if (!isCurrent()) return;
+      if (result.deleted) applyRecordDeletion(record.id, userId);
+      else markRecordSynced(userId, record);
     }
     for (const [key, text] of Object.entries(state.goals)) {
       const [period, ...parts] = key.split(':');
@@ -446,8 +487,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const signature = goalSignature(period, periodKeyValue, text);
       if (!['day', 'week', 'month'].includes(period) || !text || sync.goals[key] === signature) continue;
       await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: periodKeyValue, text }) });
-      sync.goals[key] = signature;
-      localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+      if (!isCurrent()) return;
+      markGoalSynced(userId, period, periodKeyValue, text);
     }
   }
   function showRecoveryCode(code) {
@@ -561,6 +602,7 @@ document.addEventListener('DOMContentLoaded', () => {
     syncActivityPresence();
     refreshGroupPresence();
     refreshReceivedLikes();
+    if ($('#screen-today').classList.contains('is-active')) refreshSelectedRecordDay();
   }
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -610,10 +652,18 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#modal-backdrop').hidden = false;
     const first = $('#active-modal-form [autofocus]') || $('#active-modal-form input, #active-modal-form textarea, #active-modal-form select');
     first?.focus();
-    $('#active-modal-form').addEventListener('submit', async (event) => {
+    const form = $('#active-modal-form');
+    form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const result = await onSubmit(new FormData(event.currentTarget));
-      if (result !== false) closeModal();
+      const submit = $('[type="submit"]', form);
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const result = await onSubmit(new FormData(form));
+        if (result !== false && form.isConnected) closeModal();
+      } finally {
+        submit.disabled = false;
+      }
     });
   }
   function confirmDestructive(title, description, actionLabel, action) {
@@ -824,9 +874,31 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
   function focusActivityButton(activityId) {
-    const button = $$('[data-start-activity]', $('#activity-grid'))
+    const button = $$('[data-start-activity]', activityGrid)
       .find((item) => item.dataset.activityId === activityId) || $('#other-activity-button');
+    const page = button.closest('.activity-launcher-page');
+    if (page) showActivityPage([...activityGrid.children].indexOf(page));
     button.focus({ preventScroll: true });
+  }
+  function updateActivityPager() {
+    const pageCount = activityGrid.children.length;
+    $('#activity-pager').hidden = pageCount < 2;
+    $('#activity-prev').disabled = activityPage === 0;
+    $('#activity-next').disabled = activityPage >= pageCount - 1;
+    const status = $('#activity-page-status');
+    const label = pageCount > 1 ? `${activityPage + 1} / ${pageCount}` : '';
+    if (status.textContent !== label) status.textContent = label;
+  }
+  function showActivityPage(index, smooth = false) {
+    const page = Math.max(0, Math.min(index, activityGrid.children.length - 1));
+    const width = activityGrid.clientWidth;
+    if (smooth && width && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      activityGrid.scrollTo({ left: page * width, behavior: 'smooth' });
+      return;
+    }
+    activityPage = page;
+    if (width) activityGrid.scrollLeft = page * width;
+    updateActivityPager();
   }
   function renderActivities() {
     const current = state.current;
@@ -837,14 +909,19 @@ document.addEventListener('DOMContentLoaded', () => {
       const active = activity.id === activeId;
       return `<button class="activity-button${active ? ' is-active' : ''}" type="button" data-start-activity="${escapeHtml(activity.name)}" data-activity-id="${escapeHtml(activity.id)}" data-effective="${activity.effective}" aria-pressed="${active}"><span class="activity-icon">${activityIcon(activity)}</span><strong class="activity-choice-name">${escapeHtml(activity.name)}</strong></button>`;
     });
-    const columns = activityButtons.length >= 10 ? [4, 3] : [3, 2];
-    const rows = [];
-    for (let start = 0; start < activityButtons.length; ) {
-      const end = start + columns[rows.length % columns.length];
-      rows.push(`<div class="activity-launcher-row">${activityButtons.slice(start, end).join('')}</div>`);
-      start = end;
+    const pages = [];
+    for (let start = 0; start < activityButtons.length; start += ACTIVITY_PAGE_SIZE) {
+      const choices = activityButtons.slice(start, start + ACTIVITY_PAGE_SIZE);
+      const rows = [choices.slice(0, 4), choices.slice(4)].filter((row) => row.length);
+      pages.push(`<div class="activity-launcher-page">${rows.map((row) =>
+        `<div class="activity-launcher-row">${row.join('')}</div>`).join('')}</div>`);
     }
-    $('#activity-grid').innerHTML = rows.join('');
+    const markup = pages.join('');
+    if (markup !== activityPagesMarkup) {
+      activityPagesMarkup = markup;
+      activityGrid.innerHTML = markup;
+      showActivityPage(activityPage);
+    }
     $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${escapeHtml(activity.id)}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${escapeHtml(activity.id)}">削除</button></div>`).join('');
   }
   function recordsForDate() {
@@ -931,13 +1008,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const html = `${textField('活動名', 'name', record?.name || '', '例：読書')}
       <label class="field-label" for="record-start">開始</label><input class="time-input" type="time" id="record-start" name="start" value="${startDate.toTimeString().slice(0, 5)}" required>
       <label class="field-label" for="record-end">終了</label><input class="time-input" type="time" id="record-end" name="end" value="${endDate.toTimeString().slice(0, 5)}" required>
-      <label class="field-label" for="record-effective">ARC</label><select class="select-input" id="record-effective" name="effective"><option value="true" ${(record?.effective ?? true) ? 'selected' : ''}>対象</option><option value="false" ${record?.effective === false ? 'selected' : ''}>対象外</option></select>`;
+      <label class="field-label" for="record-effective">ARC</label><select class="select-input" id="record-effective" name="effective"><option value="true" ${(record?.effective ?? true) ? 'selected' : ''}>対象</option><option value="false" ${record?.effective === false ? 'selected' : ''}>対象外</option></select>
+      ${record ? '<button class="text-button record-delete-action" id="delete-record-button" type="button">記録を削除</button>' : ''}`;
     const recordDate = new Date(`${selectedDate}T12:00:00`);
     const dateLabel = selectedDate === dayKey() ? '今日' : `${recordDate.getMonth() + 1}月${recordDate.getDate()}日`;
     const description = record
       ? '活動名、開始・終了時刻、ARC対象を修正できます。'
       : `「${dateLabel}」に記録し忘れた活動を追加します。開始・終了時刻を入力してください。`;
     openModal(record ? '記録を修正' : '記録を追加', description, html, (data) => {
+      if (record && !state.records.some((item) => item.id === record.id)) {
+        notify('この記録は削除済みです。');
+        return false;
+      }
       const [sh, sm] = data.get('start').split(':').map(Number);
       const [eh, em] = data.get('end').split(':').map(Number);
       const start = new Date(`${selectedDate}T00:00:00`); start.setHours(sh, sm, 0, 0);
@@ -947,6 +1029,28 @@ document.addEventListener('DOMContentLoaded', () => {
       if (record) state.records = state.records.filter((r) => r.id !== record.id);
       state.records.push(item); save(); renderTimeline(); syncRecord(item); notify(record ? '修正を記録したよ' : '記録を追加したよ');
     });
+    if (record) $('#delete-record-button').addEventListener('click', () => {
+      const time = `${formatTime(record.start)}〜${formatTime(record.end)}`;
+      confirmDestructive('記録を削除', `「${record.name}」（${dateLabel}の${time}）を削除します。共有している場合はグループの記録からも消えます。`, '削除する', () => deleteRecord(record.id));
+    });
+  }
+  async function deleteRecord(id) {
+    const userId = state.remoteUser?.id;
+    const token = sessionToken;
+    if (userId || token) {
+      if (!accountReady() || !userId) throw new Error('共有アカウントに接続してから削除してください。');
+      try {
+        const result = await api('/v1/records', { method: 'DELETE', body: JSON.stringify({ id }) });
+        if (result.ok !== true) throw new Error('削除結果を確認できませんでした。もう一度お試しください。');
+      } catch (error) {
+        if (error.code === 'authentication_required') throw new Error('共有アカウントに再接続してから削除してください。');
+        if (error.code === 'not_found') throw new Error('共有サーバーの更新後に記録を削除できます。');
+        throw error;
+      }
+      if (token !== sessionToken || userId !== state.remoteUser?.id) return;
+    }
+    applyRecordDeletion(id, userId);
+    notify('記録を削除しました。');
   }
   function renderGroups() {
     const switcher = $('#group-switcher');
@@ -970,10 +1074,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const goals = groupDay?.goals || [];
     const dayRecords = groupDay?.records || [];
     const selfId = state.remoteUser?.id;
+    const deletedIds = new Set(selfId ? loadSyncState(selfId).deletedRecordIds : []);
     const memberCards = members.map((m) => {
       const own = m.id === selfId;
       const shared = Boolean(m.sharing_enabled);
-      const records = own && !shared ? state.records.filter((r) => r.date === selectedDate) : dayRecords.filter((r) => r.user_id === m.id);
+      const records = own && !shared ? state.records.filter((r) => r.date === selectedDate)
+        : dayRecords.filter((r) => r.user_id === m.id && (!own || !deletedIds.has(r.id)));
       const seconds = records.reduce((sum, r) => sum + (r.effective ? Math.max(0, (new Date(r.ends_at || r.end) - new Date(r.starts_at || r.start)) / 1000) : 0), 0);
       const arc = Math.floor(seconds / 300);
       const goalItems = goals.filter((g) => g.user_id === m.id && g.text).map((g) => `<small>${{ day: '今日', week: '今週', month: '今月' }[g.period]}：${escapeHtml(g.text)}</small>`).join('');
@@ -1234,9 +1340,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const query = new URLSearchParams({ from: dayKey(from), to: dayKey(to), tz_offset: String(to.getTimezoneOffset()) });
     const isCurrent = () => request === statsRequest && token === sessionToken;
     try {
-      const { records } = await api(`/v1/records?${query}`);
+      const result = await api(`/v1/records?${query}`);
       if (!isCurrent()) return;
-      mergeRemoteRecords(records, state.remoteUser?.id, recordsAtRequest);
+      mergeRemoteRecords(result, state.remoteUser?.id, recordsAtRequest);
       save();
       statsStatus = '';
     } catch {
@@ -1255,6 +1361,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     $$('.nav-item').forEach((item) => { const active = item === button; item.classList.toggle('is-active', active); active ? item.setAttribute('aria-current', 'page') : item.removeAttribute('aria-current'); });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (button.dataset.screen === 'today') {
+      showActivityPage(activityPage);
+      renderTimeline();
+    }
     if (button.dataset.screen === 'groups') refreshGroups(false);
     if (button.dataset.screen === 'stats') refreshStats();
   }));
@@ -1365,61 +1475,19 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 
   $('#empty-preview-like').addEventListener('click', openLikePreview);
-  const activityGrid = $('#activity-grid');
-  let activitySwipe = null;
-  let suppressSwipeClick = false;
-
-  function activityButtonAt(event) {
-    const button = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-start-activity]');
-    return button && activityGrid.contains(button) ? button : null;
-  }
-
-  function activateActivityButton(button) {
-    const { startActivity: name, effective, activityId } = button.dataset;
-    startActivity(name, effective === 'true', activityId);
-  }
-
-  activityGrid.addEventListener('pointerdown', (event) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    suppressSwipeClick = false;
-    if (!event.target.closest('[data-start-activity]')) return;
-    activitySwipe = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false, preview: null };
-  });
-
-  document.addEventListener('pointermove', (event) => {
-    const swipe = activitySwipe;
-    if (!swipe || swipe.pointerId !== event.pointerId) return;
-    if (!swipe.moved) {
-      if (Math.hypot(event.clientX - swipe.x, event.clientY - swipe.y) < 10) return;
-      swipe.moved = true;
-      activityGrid.setPointerCapture(event.pointerId);
-    }
-    const button = activityButtonAt(event);
-    if (button === swipe.preview) return;
-    swipe.preview?.classList.remove('is-swipe-preview');
-    button?.classList.add('is-swipe-preview');
-    swipe.preview = button;
-  });
-
-  function finishActivitySwipe(event, activate) {
-    const swipe = activitySwipe;
-    if (!swipe || swipe.pointerId !== event.pointerId) return;
-    activitySwipe = null;
-    swipe.preview?.classList.remove('is-swipe-preview');
-    if (!swipe.moved) return;
-    suppressSwipeClick = true;
-    const button = activate ? activityButtonAt(event) : null;
-    if (button) activateActivityButton(button);
-  }
-
-  document.addEventListener('pointerup', (event) => finishActivitySwipe(event, true));
-  document.addEventListener('pointercancel', (event) => finishActivitySwipe(event, false));
-  activityGrid.addEventListener('lostpointercapture', (event) => {
-    if (event.target === activityGrid) finishActivitySwipe(event, false);
-  });
+  $('#activity-prev').addEventListener('click', () => showActivityPage(activityPage - 1, true));
+  $('#activity-next').addEventListener('click', () => showActivityPage(activityPage + 1, true));
+  activityGrid.addEventListener('scroll', () => {
+    const width = activityGrid.clientWidth;
+    if (!width) return;
+    const page = Math.max(0, Math.min(Math.round(activityGrid.scrollLeft / width), activityGrid.children.length - 1));
+    if (activityPage === page) return;
+    activityPage = page;
+    updateActivityPager();
+  }, { passive: true });
   activityGrid.addEventListener('click', (event) => {
     const button = event.target.closest('[data-start-activity]');
-    if (button && (!suppressSwipeClick || event.detail === 0)) activateActivityButton(button);
+    if (button) startActivity(button.dataset.startActivity, button.dataset.effective === 'true', button.dataset.activityId);
   });
   document.addEventListener('click', (event) => {
     const iconChoice = event.target.closest('[data-icon-choice]');
@@ -1516,7 +1584,10 @@ document.addEventListener('DOMContentLoaded', () => {
   setConnection(accountReady());
   showFirstSetupIfNeeded();
   if (accountReady()) {
-    api('/v1/me').then((result) => { activateAccount(result.user); $('#display-name').value = state.profile; setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch((error) => {
+    api('/v1/me').then((result) => { activateAccount(result.user); $('#display-name').value = state.profile; setConnection(true); return uploadLocalData(); }).then(() => {
+      refreshSelectedRecordDay();
+      return refreshGroups(false);
+    }).catch((error) => {
       setConnection(false);
       if (error.code === 'authentication_required') { sessionToken = ''; localStorage.removeItem(TOKEN_KEY); }
       else notify(`同期できません: ${error.message}`);

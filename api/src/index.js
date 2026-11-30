@@ -544,21 +544,45 @@ async function handle(request, env) {
     if ((new Date(`${lastDay}T00:00:00Z`) - new Date(`${firstDay}T00:00:00Z`)) > 366 * 86400000) return json({ error: 'range_too_large' }, 400, cors);
     const localMidnight = new Date(`${firstDay}T00:00:00.000Z`).getTime() + offset * 60000;
     const rangeEnd = new Date(`${lastDay}T00:00:00.000Z`).getTime() + offset * 60000 + 86400000;
-    const result = await env.DB.prepare(`SELECT id, activity_name AS name, starts_at AS start, ends_at AS end, effective, edited FROM timeline_records
-      WHERE user_id = ? AND starts_at >= ? AND starts_at < ? ORDER BY starts_at`).bind(user.id, new Date(localMidnight).toISOString(), new Date(rangeEnd).toISOString()).all();
-    return json({ records: result.results }, 200, cors);
+    const [records, deletions] = await env.DB.batch([
+      env.DB.prepare(`SELECT id, activity_name AS name, starts_at AS start, ends_at AS end, effective, edited FROM timeline_records
+        WHERE user_id = ? AND starts_at >= ? AND starts_at < ? ORDER BY starts_at`)
+        .bind(user.id, new Date(localMidnight).toISOString(), new Date(rangeEnd).toISOString()),
+      env.DB.prepare('SELECT record_id FROM deleted_timeline_records WHERE user_id = ?').bind(user.id),
+    ]);
+    return json({ records: records.results, deleted_record_ids: deletions.results.map((row) => row.record_id) }, 200, cors);
+  }
+  if (path === '/v1/records' && method === 'DELETE') {
+    const data = await body();
+    const id = typeof data?.id === 'string' ? data.id.trim() : '';
+    if (!id || id.length > 64) return json({ error: 'invalid_record_id' }, 400, cors);
+    // Preserve the deletion even if the device that created the record uploads it later.
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO deleted_timeline_records (user_id, record_id)
+        SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM timeline_records WHERE id = ? AND user_id <> ?)
+        ON CONFLICT(user_id, record_id) DO NOTHING`).bind(user.id, id, id, user.id),
+      env.DB.prepare('DELETE FROM timeline_records WHERE user_id = ? AND id = ?').bind(user.id, id),
+    ]);
+    return json({ ok: true }, 200, cors);
   }
   if (path === '/v1/records' && method === 'PUT') {
     const data = await body(); const start = safeDate(data?.start); const end = safeDate(data?.end); const name = cleanName(data?.name, 80);
     if (!start || !end || end <= start || !name) return json({ error: 'invalid_record' }, 400, cors);
     const id = cleanName(data?.id, 64) || uuid();
-    await env.DB.prepare(`INSERT INTO timeline_records (id, user_id, activity_name, starts_at, ends_at, effective, edited)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET activity_name=excluded.activity_name, starts_at=excluded.starts_at,
+    const result = await env.DB.prepare(`INSERT INTO timeline_records (id, user_id, activity_name, starts_at, ends_at, effective, edited)
+      SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM deleted_timeline_records WHERE user_id = ? AND record_id = ?)
+      ON CONFLICT(id) DO UPDATE SET activity_name=excluded.activity_name, starts_at=excluded.starts_at,
       ends_at=excluded.ends_at, effective=excluded.effective, edited=1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE timeline_records.user_id = ? AND (timeline_records.activity_name IS NOT excluded.activity_name
         OR timeline_records.starts_at IS NOT excluded.starts_at OR timeline_records.ends_at IS NOT excluded.ends_at
         OR timeline_records.effective IS NOT excluded.effective OR timeline_records.edited IS NOT excluded.edited)`)
-      .bind(id, user.id, name, start, end, data?.effective === false ? 0 : 1, data?.edited ? 1 : 0, user.id).run();
+      .bind(id, user.id, name, start, end, data?.effective === false ? 0 : 1, data?.edited ? 1 : 0, user.id, id, user.id).run();
+    if (!result.meta.changes) {
+      const deletion = await env.DB.prepare('SELECT 1 FROM deleted_timeline_records WHERE user_id = ? AND record_id = ?')
+        .bind(user.id, id).first();
+      if (deletion) return json({ id, deleted: true }, 200, cors);
+    }
     return json({ id }, 200, cors);
   }
   if (path === '/v1/likes' && method === 'POST') {

@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=21">
+  <link rel="stylesheet" href="./styles.css?v=22">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -49,7 +49,12 @@
             <span class="current-time" id="current-elapsed" role="timer" aria-label="経過時間" hidden></span>
             <button class="button button-outline" id="stop-button" type="button" hidden>停止</button>
           </div>
-          <div class="activity-grid" id="activity-grid"></div>
+          <div class="activity-grid" id="activity-grid" role="group" aria-label="活動一覧"></div>
+          <div class="activity-pager" id="activity-pager" hidden>
+            <button class="activity-page-arrow" id="activity-prev" type="button" aria-label="前の活動を表示" aria-controls="activity-grid">‹</button>
+            <span id="activity-page-status" aria-live="polite"></span>
+            <button class="activity-page-arrow" id="activity-next" type="button" aria-label="次の活動を表示" aria-controls="activity-grid">›</button>
+          </div>
           <div class="quick-tools">
             <button class="text-button text-button-muted" id="other-activity-button" type="button">別の行動</button>
             <button class="text-button text-button-muted" id="add-activity-button" type="button">活動項目を追加</button>
@@ -297,6 +302,6 @@
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./api-config.js?v=2" defer></script>
-  <script src="./app.js?v=26" defer></script>
+  <script src="./app.js?v=27" defer></script>
 </body>
 </html>

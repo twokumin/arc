@@ -918,11 +918,24 @@ button.log-row:hover { background: #21221b; }
 .quick-start .activity-grid {
   --activity-gap: 8px;
   --activity-size: clamp(64px, 20vw, 78px);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  padding: 10px 0 6px;
+  display: flex;
+  gap: 0;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
   border: 0;
+}
+.quick-start .activity-grid::-webkit-scrollbar { display: none; }
+.activity-launcher-page {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  padding: 9px 4px 6px;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
 .activity-launcher-row {
   display: flex;
@@ -948,7 +961,6 @@ button.log-row:hover { background: #21221b; }
   background: #22241c;
   text-align: center;
   transition: background .15s ease, border-color .15s ease;
-  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -969,16 +981,36 @@ button.log-row:hover { background: #21221b; }
   white-space: nowrap;
 }
 .quick-start .activity-button:hover { background: #2a2c22; }
-.quick-start .activity-button.is-active,
-.quick-start .activity-button.is-swipe-preview {
+.quick-start .activity-button.is-active {
   border-color: var(--accent);
   color: var(--accent);
   background: #303622;
   box-shadow: none;
 }
-.quick-start .activity-button.is-swipe-preview { box-shadow: 0 0 0 2px var(--accent); }
-.quick-start .activity-button.is-active .activity-icon,
-.quick-start .activity-button.is-swipe-preview .activity-icon { color: var(--accent); }
+.quick-start .activity-button.is-active .activity-icon { color: var(--accent); }
+.activity-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: var(--muted);
+  font: 12px "DM Mono", monospace;
+}
+.activity-pager[hidden] { display: none; }
+.activity-page-arrow {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 22px/1 sans-serif;
+}
+.record-delete-action {
+  justify-self: start;
+  color: var(--rose);
+  padding-inline: 0;
+}
 .quick-tools { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
 .quick-tools .text-button { min-height: 48px; padding-inline: 0; }
 .goal-card { margin: 0 0 13px; padding: 0; border-block: 1px solid var(--line); }
