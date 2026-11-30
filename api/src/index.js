@@ -41,7 +41,7 @@ function notificationText(value, max) {
 function activityStartMessage(displayName, activity, firstMorning = false) {
   if (firstMorning) return {
     title: `${displayName}が今日の活動を開始した！！`,
-    body: `「${activity}」を始めました。`,
+    body: '仲間の頑張りをのぞいてみよう',
   };
   return {
     title: `${displayName}が活動を開始`,
