@@ -833,10 +833,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const activeId = current?.activityId === undefined && current
       ? state.activities.find((activity) => activity.name === current.name)?.id
       : current?.activityId;
-    $('#activity-grid').innerHTML = state.activities.map((activity) => {
+    const activityButtons = state.activities.map((activity) => {
       const active = activity.id === activeId;
-      return `<button class="activity-button ${active ? 'is-active' : ''}" type="button" data-start-activity="${escapeHtml(activity.name)}" data-activity-id="${escapeHtml(activity.id)}" data-effective="${activity.effective}" aria-pressed="${active}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong></button>`;
-    }).join('');
+      return `<button class="activity-button${active ? ' is-active' : ''}" type="button" data-start-activity="${escapeHtml(activity.name)}" data-activity-id="${escapeHtml(activity.id)}" data-effective="${activity.effective}" aria-pressed="${active}"><span class="activity-icon">${activityIcon(activity)}</span><strong class="activity-choice-name">${escapeHtml(activity.name)}</strong></button>`;
+    });
+    const columns = activityButtons.length >= 10 ? [4, 3] : [3, 2];
+    const rows = [];
+    for (let start = 0; start < activityButtons.length; ) {
+      const end = start + columns[rows.length % columns.length];
+      rows.push(`<div class="activity-launcher-row">${activityButtons.slice(start, end).join('')}</div>`);
+      start = end;
+    }
+    $('#activity-grid').innerHTML = rows.join('');
     $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${escapeHtml(activity.id)}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${escapeHtml(activity.id)}">削除</button></div>`).join('');
   }
   function recordsForDate() {
@@ -1341,36 +1349,62 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 
   $('#empty-preview-like').addEventListener('click', openLikePreview);
+  const activityGrid = $('#activity-grid');
   let activitySwipe = null;
-  let suppressActivityClickUntil = 0;
-  document.addEventListener('pointerdown', (event) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    const button = event.target.closest('[data-start-activity]');
-    if (!button) return;
-    activitySwipe = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, target: button, grid: button.closest('#activity-grid'), moved: false };
-  }, { passive: true });
-  document.addEventListener('pointermove', (event) => {
-    if (!activitySwipe || event.pointerId !== activitySwipe.pointerId) return;
-    if (!activitySwipe.moved && Math.hypot(event.clientX - activitySwipe.startX, event.clientY - activitySwipe.startY) < 10) return;
-    activitySwipe.moved = true;
-    const hovered = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-start-activity]');
-    activitySwipe.target = hovered && hovered.closest('#activity-grid') === activitySwipe.grid ? hovered : null;
-    activitySwipe.grid.querySelectorAll('.is-swipe-preview').forEach((item) => item.classList.remove('is-swipe-preview'));
-    activitySwipe.target?.classList.add('is-swipe-preview');
-    event.preventDefault();
-  }, { passive: false });
-  function finishActivitySwipe(event, activate) {
-    if (!activitySwipe || event.pointerId !== activitySwipe.pointerId) return;
-    const gesture = activitySwipe;
-    activitySwipe = null;
-    gesture.grid.querySelectorAll('.is-swipe-preview').forEach((item) => item.classList.remove('is-swipe-preview'));
-    if (!gesture.moved) return;
-    event.preventDefault();
-    suppressActivityClickUntil = Date.now() + 700;
-    if (activate && gesture.target) startActivity(gesture.target.dataset.startActivity, gesture.target.dataset.effective === 'true', gesture.target.dataset.activityId);
+  let suppressSwipeClick = false;
+
+  function activityButtonAt(event) {
+    const button = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-start-activity]');
+    return button && activityGrid.contains(button) ? button : null;
   }
+
+  function activateActivityButton(button) {
+    const { startActivity: name, effective, activityId } = button.dataset;
+    startActivity(name, effective === 'true', activityId);
+  }
+
+  activityGrid.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    suppressSwipeClick = false;
+    if (!event.target.closest('[data-start-activity]')) return;
+    activitySwipe = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false, preview: null };
+  });
+
+  document.addEventListener('pointermove', (event) => {
+    const swipe = activitySwipe;
+    if (!swipe || swipe.pointerId !== event.pointerId) return;
+    if (!swipe.moved) {
+      if (Math.hypot(event.clientX - swipe.x, event.clientY - swipe.y) < 10) return;
+      swipe.moved = true;
+      activityGrid.setPointerCapture(event.pointerId);
+    }
+    const button = activityButtonAt(event);
+    if (button === swipe.preview) return;
+    swipe.preview?.classList.remove('is-swipe-preview');
+    button?.classList.add('is-swipe-preview');
+    swipe.preview = button;
+  });
+
+  function finishActivitySwipe(event, activate) {
+    const swipe = activitySwipe;
+    if (!swipe || swipe.pointerId !== event.pointerId) return;
+    activitySwipe = null;
+    swipe.preview?.classList.remove('is-swipe-preview');
+    if (!swipe.moved) return;
+    suppressSwipeClick = true;
+    const button = activate ? activityButtonAt(event) : null;
+    if (button) activateActivityButton(button);
+  }
+
   document.addEventListener('pointerup', (event) => finishActivitySwipe(event, true));
   document.addEventListener('pointercancel', (event) => finishActivitySwipe(event, false));
+  activityGrid.addEventListener('lostpointercapture', (event) => {
+    if (event.target === activityGrid) finishActivitySwipe(event, false);
+  });
+  activityGrid.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-start-activity]');
+    if (button && (!suppressSwipeClick || event.detail === 0)) activateActivityButton(button);
+  });
   document.addEventListener('click', (event) => {
     const iconChoice = event.target.closest('[data-icon-choice]');
     if (iconChoice) {
@@ -1382,11 +1416,6 @@ document.addEventListener('DOMContentLoaded', () => {
         button.setAttribute('aria-pressed', String(selected));
       });
       return;
-    }
-    const start = event.target.closest('[data-start-activity]');
-    if (start) {
-      if (Date.now() < suppressActivityClickUntil) { event.preventDefault(); return; }
-      return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
     }
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
