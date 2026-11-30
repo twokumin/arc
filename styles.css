@@ -811,6 +811,8 @@ body { background: var(--bg); font-family: "Noto Sans JP", sans-serif; }
 .group-record-actions .date-chip { font-size: 12px; gap: 5px; }
 .group-members-section { margin-top: 6px; }
 .group-members-section .group-section-heading { flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
+#group-member-list > .member-card + .member-card,
+#group-member-list > .member-card + [data-preview-like] { margin-block-start: 10px; }
 .current-card, .current-card.is-running {
   display: flex; align-items: center; gap: 12px; padding: 12px 0;
   border: 0; border-top: 1px solid var(--line-strong);
