@@ -273,7 +273,7 @@ async function handle(request, env) {
     return json({ ok: true }, 200, cors);
   }
   if (path === '/v1/activity-starts' && method === 'POST') {
-    const limited = await rateLimit(env, 'ACTIVITY_START_LIMITER', `user:${user.id}`, cors);
+    const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `activity-start:${user.id}`, cors);
     if (limited) return limited;
     const data = await body();
     const activity = typeof data?.activity === 'string' ? notificationText(data.activity, 80) : '';
@@ -287,7 +287,7 @@ async function handle(request, env) {
     return json({ ok: true, notified_devices: sent }, 200, cors);
   }
   if (path === '/v1/arc-milestones' && method === 'POST') {
-    const limited = await rateLimit(env, 'MILESTONE_LIMITER', `user:${user.id}`, cors);
+    const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `arc-milestone:${user.id}`, cors);
     if (limited) return limited;
     const data = await body();
     const day = dateKey(data?.day);
