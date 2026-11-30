@@ -72,7 +72,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const result = await api(`/v1/records?${query}`);
     const remote = result.records.map((r) => ({ ...r, date: dayKey(new Date(r.start)), effective: Boolean(r.effective), edited: Boolean(r.edited) }));
     const byId = new Map(state.records.map((r) => [r.id, r]));
-    remote.forEach((r) => byId.set(r.id, r)); state.records = [...byId.values()];
+    remote.forEach((r) => byId.set(r.id, { ...byId.get(r.id), ...r })); state.records = [...byId.values()];
     for (const period of ['day', 'week', 'month']) {
       const key = periodKey(period); const value = await api(`/v1/goals?${new URLSearchParams({ period, period_key: key })}`);
       if (value.text) state.goals[`${period}:${key}`] = value.text;
@@ -181,7 +181,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function goalKey(period) { return `${period}:${periodKey(period)}`; }
   function setGoal(period) {
-    const labels = { day: '今日の目標', week: '今週の目標', month: '今月の目標' };
+    const labels = { day: selectedDate === dayKey() ? '今日の目標' : 'この日の目標', week: '今週の目標', month: '今月の目標' };
     openModal(labels[period], '続けやすいように、一言だけ決めておこう。', textField('目標', 'goal', state.goals[goalKey(period)] || '', '例：論文を1ページ読む'), (data) => {
       const value = data.get('goal').trim();
       if (!value) return false;
@@ -192,11 +192,11 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderGoals() {
     const today = state.goals[`day:${selectedDate}`] || '';
     const goalContent = $('#goal-content');
-    goalContent.innerHTML = today
-      ? `<p>${escapeHtml(today)}</p><button class="text-button" type="button" data-edit-goal="day">編集</button>`
-      : `<span class="goal-empty-mark" aria-hidden="true"><svg class="ui-icon" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><p>今日の目標を一言で決める</p><button class="text-button" type="button" data-edit-goal="day">目標を入力</button>`;
-    $('#goal-edit-button').setAttribute('aria-label', today ? '今日の目標を編集' : '今日の目標を入力');
-    $('#goal-nudge').classList.toggle('is-hidden', Boolean(today));
+    $('#goal-heading').textContent = selectedDate === dayKey() ? '今日の目標' : 'この日の目標';
+    const button = goalContent.querySelector('[data-edit-goal]');
+    button.textContent = today || '目標を書く';
+    button.classList.toggle('has-goal', Boolean(today));
+    button.setAttribute('aria-label', today ? `目標を編集。現在の目標：${today}` : '目標を書く');
     for (const [period, label] of [['week', '今週'], ['month', '今月']]) {
       const goal = state.goals[goalKey(period)] || '';
       $(`.period-goal[data-period="${period}"]`).setAttribute('aria-label', goal ? `${label}の目標: ${goal}。編集` : `${label}の目標を設定`);
@@ -244,16 +244,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const current = state.current;
     const card = $('#current-card');
     card.classList.toggle('is-running', Boolean(current));
-    const liveLabel = $('.live-label');
-    liveLabel.classList.toggle('is-idle', !current);
-    $('#current-since').textContent = current ? `開始 ${new Date(current.start).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}` : '記録中の活動はありません';
-    $('#current-name').textContent = current?.name || '次の一歩を始めよう';
-    $('#current-detail').textContent = current ? '活動中。別の活動を押すと切り替わります。' : '活動ボタンを押すと、開始時刻から記録します。';
+    const status = current ? `${formatTime(current.start)} 開始` : '待機中';
+    if ($('#current-since').textContent !== status) $('#current-since').textContent = status;
+    $('#current-name').textContent = current?.name || '活動を選ぶ';
     $('#stop-button').disabled = !current;
     if (current) {
       const elapsed = Math.max(0, Math.floor((Date.now() - new Date(current.start).getTime()) / 1000));
       $('#current-elapsed').textContent = `${String(Math.floor(elapsed / 3600)).padStart(2, '0')}:${String(Math.floor(elapsed % 3600 / 60)).padStart(2, '0')}`;
-    } else $('#current-elapsed').textContent = '--:--';
+    } else $('#current-elapsed').textContent = '';
   }
   function renderActivities() {
     $('#activity-grid').innerHTML = state.activities.map((activity) => `<button class="activity-button ${state.current?.name === activity.name ? 'is-active' : ''}" data-start-activity="${escapeHtml(activity.name)}" data-effective="${activity.effective}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><span class="activity-sub">${activity.effective ? '有効な時間' : 'その他'}</span></button>`).join('');
@@ -264,35 +262,50 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state.current && dayKey(new Date(state.current.start)) === selectedDate) list.push({ ...state.current, end: new Date().toISOString(), date: selectedDate, live: true });
     return list.sort((a, b) => new Date(a.start) - new Date(b.start));
   }
+  function formatTime(value) {
+    return new Date(value).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+  }
   function renderTimeline() {
     const records = recordsForDate();
-    const dayStart = new Date(`${selectedDate}T00:00:00`).getTime();
-    const hourH = 54;
-    $('#timeline-hours').innerHTML = Array.from({ length: 25 }, (_, h) => `<span class="hour-label" style="top:${h * hourH}px">${String(h % 24).padStart(2, '0')}:00</span>`).join('');
-    $('#timeline-track').style.height = `${24 * hourH}px`;
-    $('#timeline-now-line').style.top = `${Math.min(23.99, Math.max(0, (Date.now() - dayStart) / 3600000)) * hourH}px`;
-    $('#timeline-now-line').style.display = selectedDate === dayKey() ? '' : 'none';
-    $('#timeline-blocks').innerHTML = records.map((r) => {
-      const start = new Date(r.start).getTime();
-      const end = new Date(r.end).getTime();
-      const top = Math.max(0, (start - dayStart) / 3600000 * hourH);
-      const height = Math.max(27, Math.min(24 * hourH - top, (end - start) / 3600000 * hourH));
-      const time = `${new Date(start).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}–${r.live ? '進行中' : new Date(end).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`;
-      const activityLabel = `${escapeHtml(r.name)}${r.edited ? ' · 修正' : ''}`;
-      const position = `top:${top}px;height:${height}px`;
-      return r.live
-        ? `<div class="timeline-block ${r.effective ? '' : 'is-other'} is-live" style="${position}" role="note" aria-label="進行中の${escapeHtml(r.name)}、${time}。停止ボタンで記録を終了します"><span class="timeline-block-name">${activityLabel}</span><span class="timeline-block-time">${time}</span></div>`
-        : `<button type="button" class="timeline-block ${r.effective ? '' : 'is-other'}" style="${position}" data-edit-record="${r.id || ''}" aria-label="${escapeHtml(r.name)}、${time}。タップして記録を修正"><span class="timeline-block-name">${activityLabel}</span><span class="timeline-block-time">${time}</span></button>`;
+    const isToday = selectedDate === dayKey();
+    const startOfDay = new Date(`${selectedDate}T00:00:00`);
+    const coordinate = (value) => {
+      const date = new Date(value);
+      if (date < startOfDay) return 0;
+      if (dayKey(date) > selectedDate) return 100;
+      return (date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60) / 14.4;
+    };
+    const bands = records.map((record) => {
+      const left = coordinate(record.start);
+      const width = Math.max(0, coordinate(record.end) - left);
+      const kind = record.live ? 'is-live' : record.effective ? 'is-effective' : 'is-other';
+      return `<span class="day-band ${kind}" style="left:${left}%;width:${width}%"></span>`;
+    });
+    if (isToday) bands.push(`<span class="day-now" style="left:${coordinate(Date.now())}%"></span>`);
+    $('#day-track').innerHTML = bands.join('');
+
+    const list = $('#timeline-blocks');
+    const focusedRecord = list.contains(document.activeElement) ? document.activeElement.dataset.editRecord : null;
+    const entries = records.map((record) => {
+      const time = `${formatTime(record.start)} – ${record.live ? '記録中' : formatTime(record.end)}`;
+      const note = record.live ? '' : record.edited ? '修正済み' : record.manual ? '手入力' : '';
+      const row = `<span class="log-time">${time}</span><strong>${escapeHtml(record.name)}</strong>${note ? `<small>${note}</small>` : ''}`;
+      if (record.live) return `<li><div class="log-row is-live">${row}</div></li>`;
+      return `<li><button class="log-row" type="button" data-edit-record="${escapeHtml(record.id)}" aria-label="${escapeHtml(record.name)}、${time}${note ? `、${note}` : ''}を編集">${row}<span class="log-edit" aria-hidden="true">編集</span></button></li>`;
     }).join('');
+    if (list.innerHTML !== entries) {
+      list.innerHTML = entries;
+      if (focusedRecord) $$('[data-edit-record]', list).find((button) => button.dataset.editRecord === focusedRecord)?.focus({ preventScroll: true });
+    }
     $('#timeline-empty').classList.toggle('is-visible', records.length === 0);
+    $('#arc-label').textContent = isToday ? '今日のARC' : 'この日のARC';
     const completed = records.filter((r) => r.effective);
     const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
     const arc = Math.floor(minutes / 5);
     $('#arc-score').textContent = String(arc);
     $('#effective-time').innerHTML = `${Math.floor(minutes)}<span>分</span>`;
     $('#block-count').innerHTML = `${records.length}<span>件</span>`;
-    $('#arc-base-label').textContent = `有効な活動 ${Math.floor(minutes)}分`;
-    $('#arc-bonus-label').textContent = `いいね +${state.likes || 0} ARC`;
+    $('#arc-bonus-label').textContent = state.likes ? `5分で1 ARC・いいね +${state.likes}` : '5分で1 ARC';
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
@@ -324,7 +337,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const start = new Date(`${selectedDate}T00:00:00`); start.setHours(sh, sm, 0, 0);
       const end = new Date(`${selectedDate}T00:00:00`); end.setHours(eh, em, 0, 0);
       if (end <= start) { notify('終了時刻は開始時刻より後にしてね'); return false; }
-      const item = { id: record?.id || crypto.randomUUID(), name: data.get('name').trim(), start: start.toISOString(), end: end.toISOString(), date: selectedDate, effective: data.get('effective') === 'true', edited: Boolean(record) };
+      const item = { id: record?.id || crypto.randomUUID(), name: data.get('name').trim(), start: start.toISOString(), end: end.toISOString(), date: selectedDate, effective: data.get('effective') === 'true', edited: Boolean(record), manual: record?.manual ?? !record };
       if (record) state.records = state.records.filter((r) => r.id !== record.id);
       state.records.push(item); save(); renderTimeline(); syncRecord(item); notify(record ? '修正を記録したよ' : '記録を追加したよ');
     });
@@ -417,7 +430,6 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#goal-content').addEventListener('click', (event) => {
     if (event.target.closest('[data-edit-goal="day"]')) setGoal('day');
   });
-  $('#goal-edit-button').addEventListener('click', () => setGoal('day'));
   $$('.period-goal').forEach((button) => button.addEventListener('click', () => setGoal(button.dataset.period)));
   $('#date-button').addEventListener('click', openDatePicker);
   $('#groups-date-button').addEventListener('click', openDatePicker);
