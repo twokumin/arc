@@ -36,6 +36,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   let state = readStoredState(STORE);
   let selectedDate = dayKey();
+  let recordDayRequest = 0;
+  let recordDayStatus = '';
+  let datePickerTrigger = null;
   let toastTimer;
   let lastReportedMilestone = { day: '', arc: 0 };
 
@@ -67,6 +70,7 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(TOKEN_KEY);
     sessionToken = '';
     state = freshState();
+    recordDayStatus = '';
     save();
     renderAll();
     setConnection(false);
@@ -310,12 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const today = new Date(); const from = new Date(today); from.setDate(today.getDate() - 364);
     const query = new URLSearchParams({ from: dayKey(from), to: dayKey(today), tz_offset: String(today.getTimezoneOffset()) });
     const result = await api(`/v1/records?${query}`);
-    const remote = result.records.map((r) => ({ ...r, date: dayKey(new Date(r.start)), effective: Boolean(r.effective), edited: Boolean(r.edited) }));
-    const byId = new Map(state.records.map((r) => [r.id, r]));
-    remote.forEach((r) => {
-      if (userId) markRecordSynced(userId, r);
-      byId.set(r.id, { ...byId.get(r.id), ...r });
-    }); state.records = [...byId.values()];
+    mergeRemoteRecords(result.records, userId);
     for (const period of ['day', 'week', 'month']) {
       const key = periodKey(period); const value = await api(`/v1/goals?${new URLSearchParams({ period, period_key: key })}`);
       if (value.text) {
@@ -324,6 +323,39 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     save(); renderAll();
+  }
+  function mergeRemoteRecords(records, userId, recordsAtRequest = null) {
+    const byId = new Map(state.records.map((record) => [record.id, record]));
+    const sync = userId ? loadSyncState(userId) : null;
+    for (const row of records) {
+      const local = byId.get(row.id);
+      if (recordsAtRequest && local
+        && (local !== recordsAtRequest.get(row.id) || recordSignature(local) !== sync?.records[row.id])) continue;
+      const record = { ...local, ...row, date: dayKey(new Date(row.start)), effective: Boolean(row.effective), edited: Boolean(row.edited) };
+      byId.set(row.id, record);
+      if (sync) sync.records[row.id] = recordSignature(record);
+    }
+    state.records = [...byId.values()];
+    if (sync) localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+  }
+  async function refreshRecordDay(date, request) {
+    const token = sessionToken;
+    const recordsAtRequest = new Map(state.records.map((record) => [record.id, record]));
+    const isCurrent = () => request === recordDayRequest && token === sessionToken;
+    const offset = new Date(`${date}T00:00:00`).getTimezoneOffset();
+    const query = new URLSearchParams({ date, tz_offset: String(offset) });
+    try {
+      const result = await api(`/v1/records?${query}`);
+      if (!isCurrent()) return;
+      mergeRemoteRecords(result.records, state.remoteUser?.id, recordsAtRequest);
+      save();
+      recordDayStatus = '';
+    } catch {
+      if (!isCurrent()) return;
+      recordDayStatus = '同期済みの記録を読み込めませんでした。日付を選び直して再試行できます。';
+    }
+    renderTimeline();
+    renderGroups();
   }
   async function uploadLocalData() {
     const userId = state.remoteUser?.id;
@@ -391,11 +423,22 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function refreshGroupDay(group) {
     if (!accountReady() || !group) { groupDay = null; renderGroups(); return; }
+    const date = selectedDate;
+    const token = sessionToken;
+    const isCurrent = () => date === selectedDate && group.id === state.selectedGroup && token === sessionToken;
+    const offset = new Date(`${date}T00:00:00`).getTimezoneOffset();
+    const query = new URLSearchParams({ date, tz_offset: String(offset), week_key: periodKey('week'), month_key: periodKey('month') });
     try {
-      const query = new URLSearchParams({ date: selectedDate, tz_offset: String(new Date().getTimezoneOffset()), week_key: periodKey('week'), month_key: periodKey('month') });
-      groupDay = await api(`/v1/groups/${encodeURIComponent(group.id)}/day?${query}`);
+      const result = await api(`/v1/groups/${encodeURIComponent(group.id)}/day?${query}`);
+      if (!isCurrent()) return;
+      groupDay = result;
       renderGroups();
-    } catch (error) { groupDay = null; notify(`グループを読み込めません: ${error.message}`); }
+    } catch (error) {
+      if (!isCurrent()) return;
+      groupDay = null;
+      renderGroups();
+      notify(`グループを読み込めません: ${error.message}`);
+    }
   }
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -425,7 +468,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function openModal(title, subtitle, formHtml, onSubmit, submitLabel = '保存') {
     $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">${escapeHtml(title)}</h2>${subtitle ? `<p class="modal-subtitle">${escapeHtml(subtitle)}</p>` : ''}<form class="modal-form" id="active-modal-form">${formHtml}<div class="modal-actions"><button class="button button-outline" type="button" data-close-modal>キャンセル</button><button class="button button-primary" type="submit">${escapeHtml(submitLabel)}</button></div></form>`;
     $('#modal-backdrop').hidden = false;
-    const first = $('#active-modal-form input, #active-modal-form textarea, #active-modal-form select');
+    const first = $('#active-modal-form [autofocus]') || $('#active-modal-form input, #active-modal-form textarea, #active-modal-form select');
     first?.focus();
     $('#active-modal-form').addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -433,7 +476,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (result !== false) closeModal();
     });
   }
-  function closeModal() { $('#modal-backdrop').hidden = true; $('#modal-content').replaceChildren(); }
+  function closeModal() {
+    $('#modal-backdrop').hidden = true;
+    $('#modal-content').replaceChildren();
+    datePickerTrigger?.focus({ preventScroll: true });
+    datePickerTrigger = null;
+  }
   function openLogoutModal() {
     openModal('この端末からログアウト', 'ログアウトすると、この端末に保存された記録・目標・ログイン情報を消去します。同期済みの記録はアカウントに残ります。', '<p class="modal-alert">未同期の記録を先に同期します。同期できない場合はログアウトを中止します。</p>', async () => {
       try {
@@ -477,15 +525,22 @@ document.addEventListener('DOMContentLoaded', () => {
       $(`#${period}-goal-short`).textContent = goal || '目標を設定';
     }
   }
-  function openDatePicker() {
-    const picker = $('#date-picker');
-    picker.value = selectedDate;
-    if (typeof picker.showPicker === 'function') {
-      try { picker.showPicker(); return; } catch { /* fall through for browsers that reject showPicker */ }
-    }
-    openModal('表示日を選ぶ', '', `<label class="field-label" for="display-date">日付</label>
+  function openDatePicker(event) {
+    datePickerTrigger = event.currentTarget;
+    const today = dayKey();
+    const previous = new Date(`${selectedDate}T12:00:00`);
+    previous.setDate(previous.getDate() - 1);
+    openModal('記録の日付を選ぶ', '', `<div class="modal-actions">
+        <button class="button button-outline" type="button" data-date-shortcut="${dayKey(previous)}" autofocus>${selectedDate === today ? '昨日' : '前の日'}</button>
+        <button class="button button-outline" type="button" data-date-shortcut="${today}">今日</button>
+      </div>
+      <label class="field-label" for="display-date">日付</label>
       <input class="text-input" id="display-date" type="date" name="date" value="${escapeHtml(selectedDate)}" required>`,
-    (data) => selectDate(data.get('date')));
+    (data) => selectDate(data.get('date')), '記録を見る');
+    $$('[data-date-shortcut]', $('#modal-content')).forEach((button) => button.addEventListener('click', () => {
+      selectDate(button.dataset.dateShortcut);
+      closeModal();
+    }));
   }
   function displayDate() {
     const date = new Date(`${selectedDate}T12:00:00`);
@@ -500,7 +555,6 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#go-to-today').hidden = isToday;
     $('#groups-date-label').textContent = groupDateLabel;
     $('#groups-date-button').setAttribute('aria-label', `${groupDateLabel}。共有記録の日付を選択`);
-    $('#date-picker').value = selectedDate;
   }
   function effective(activity) { return state.activities.find((a) => a.name === activity)?.effective ?? true; }
   function endCurrent(at = new Date()) {
@@ -596,7 +650,10 @@ document.addEventListener('DOMContentLoaded', () => {
       list.innerHTML = entries;
       if (focusedRecord) $$('[data-edit-record]', list).find((button) => button.dataset.editRecord === focusedRecord)?.focus({ preventScroll: true });
     }
-    $('#timeline-empty').classList.toggle('is-visible', records.length === 0);
+    const empty = $('#timeline-empty');
+    const emptyText = recordDayStatus || 'この日の記録はありません。';
+    if (empty.textContent !== emptyText) empty.textContent = emptyText;
+    empty.classList.toggle('is-visible', records.length === 0);
     $('#arc-label').textContent = isToday ? '今日のARC' : 'この日のARC';
     const completed = records.filter((r) => r.effective);
     const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
@@ -681,7 +738,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
       const like = !own && shared ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
-      return `<article class="member-card"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? '今日の記録' : '共有オフ'}</span>${like}${remove}</div></article>`;
+      return `<article class="member-card"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
     content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">招待</button>` : ''}</div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
@@ -762,12 +819,17 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#date-button').addEventListener('click', openDatePicker);
   $('#groups-date-button').addEventListener('click', openDatePicker);
   function selectDate(date) {
-    selectedDate = date || dayKey();
+    const nextDate = date || dayKey();
+    if (selectedDate !== nextDate) groupDay = null;
+    selectedDate = nextDate;
+    const request = ++recordDayRequest;
+    const shouldFetch = accountReady();
+    recordDayStatus = shouldFetch ? 'この日の記録を読み込み中…' : '';
     renderAll();
+    if (shouldFetch) refreshRecordDay(nextDate, request);
     const group = state.groups.find((g) => g.id === state.selectedGroup);
     if (group) refreshGroupDay(group);
   }
-  $('#date-picker').addEventListener('change', (event) => selectDate(event.target.value));
   $('#go-to-today').addEventListener('click', () => {
     selectDate(dayKey());
     $('#date-button').focus({ preventScroll: true });
