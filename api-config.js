@@ -1,2 +1,2 @@
-// Set the deployed Cloudflare Worker URL before connecting the app to the API.
-window.ARC_API_URL = '';
+// Public endpoint for the ARC Cloudflare Worker.
+window.ARC_API_URL = 'https://arc-api.fj6s7yntj6.workers.dev';
