@@ -1208,6 +1208,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#modal-backdrop').addEventListener('click', (event) => { if (event.target.id === 'modal-backdrop' || event.target.closest('[data-close-modal]')) closeModal(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 
+  $('#empty-preview-like').addEventListener('click', openLikePreview);
   document.addEventListener('click', (event) => {
     const start = event.target.closest('[data-start-activity]');
     if (start) return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
