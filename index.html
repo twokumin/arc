@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=10">
+  <link rel="stylesheet" href="./styles.css?v=11">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -115,6 +115,35 @@
             <p>共有中のグループメンバーから届いたいいね</p>
           </div>
           <div class="likes-total"><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg><strong id="likes-count">0</strong><small>/ 5 ARC</small></div>
+        </section>
+      </section>
+
+      <section class="screen" id="screen-stats" aria-labelledby="stats-heading">
+        <header class="stats-header">
+          <h1 id="stats-heading">統計</h1>
+          <div class="stats-view-picker" role="group" aria-label="集計期間">
+            <button type="button" data-stats-view="week" aria-pressed="true">7日</button>
+            <button type="button" data-stats-view="month" aria-pressed="false">1ヶ月</button>
+          </div>
+        </header>
+        <section class="stats-section" aria-labelledby="stats-range">
+          <div class="stats-period">
+            <button type="button" class="stats-arrow" id="stats-previous" aria-label="前の期間">‹</button>
+            <h2 id="stats-range" aria-live="polite"></h2>
+            <button type="button" class="stats-arrow" id="stats-next" aria-label="次の期間" disabled>›</button>
+          </div>
+          <div id="stats-chart"></div>
+          <p class="stats-status" id="stats-status" role="status"></p>
+        </section>
+        <section class="stats-section" aria-labelledby="stats-summary-heading">
+          <h2 id="stats-summary-heading">この期間の合計</h2>
+          <dl class="stats-summary">
+            <div><dt>記録した時間</dt><dd id="stats-time">0分</dd></div>
+            <div><dt>ARC</dt><dd id="stats-arc">0</dd></div>
+            <div><dt>活動した日</dt><dd id="stats-active-days">0日</dd></div>
+          </dl>
+          <h3 class="stats-activity-heading">活動別の時間</h3>
+          <ol class="stats-activities" id="stats-activities"></ol>
         </section>
       </section>
 
@@ -233,6 +262,9 @@
       <button class="nav-item is-active" data-screen="today" aria-current="page">
         <span class="nav-icon nav-icon-today" aria-hidden="true"></span><span>今日</span>
       </button>
+      <button class="nav-item" data-screen="stats">
+        <span class="nav-icon nav-icon-stats" aria-hidden="true"></span><span>統計</span>
+      </button>
       <button class="nav-item" data-screen="groups">
         <span class="nav-icon nav-icon-groups" aria-hidden="true"></span><span>グループ</span>
       </button>
@@ -250,6 +282,6 @@
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./api-config.js?v=2" defer></script>
-  <script src="./app.js?v=12" defer></script>
+  <script src="./app.js?v=13" defer></script>
 </body>
 </html>

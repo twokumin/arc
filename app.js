@@ -38,6 +38,10 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedDate = dayKey();
   let recordDayRequest = 0;
   let recordDayStatus = '';
+  let statsView = 'week';
+  let statsOffset = 0;
+  let statsRequest = 0;
+  let statsStatus = '';
   let datePickerTrigger = null;
   let toastTimer;
   let lastReportedMilestone = { day: '', arc: 0 };
@@ -621,13 +625,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderTimeline() {
     const records = recordsForDate();
     const isToday = selectedDate === dayKey();
-    const startOfDay = new Date(`${selectedDate}T00:00:00`);
-    const coordinate = (value) => {
-      const date = new Date(value);
-      if (date < startOfDay) return 0;
-      if (dayKey(date) > selectedDate) return 100;
-      return (date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60) / 14.4;
-    };
+    const coordinate = (value) => positionInDay(new Date(value), selectedDate);
     const bands = records.map((record) => {
       const left = coordinate(record.start);
       const width = Math.max(0, coordinate(record.end) - left);
@@ -797,6 +795,167 @@ document.addEventListener('DOMContentLoaded', () => {
       $('#close-invite-code').addEventListener('click', closeModal);
     } catch (error) { notify(`招待コードを作れません: ${error.message}`); }
   }
+  function statisticsDates(today) {
+    const first = new Date(today);
+    const last = new Date(today);
+    if (statsView === 'month') {
+      first.setDate(1);
+      first.setMonth(first.getMonth() - statsOffset);
+      last.setFullYear(first.getFullYear(), first.getMonth() + 1, 0);
+    } else {
+      last.setDate(last.getDate() - statsOffset * 7);
+      first.setTime(last.getTime());
+      first.setDate(first.getDate() - 6);
+    }
+    const dates = [];
+    for (const date = new Date(first); date <= last; date.setDate(date.getDate() + 1)) {
+      dates.push({ key: dayKey(date), date: new Date(date), minutes: 0, effectiveMinutes: 0, segments: [] });
+    }
+    return dates;
+  }
+  function collectStatistics(days, records, todayKey, includeTimeBands) {
+    const byDate = new Map(days.map((day) => [day.key, day]));
+    const activities = new Map();
+    for (const record of records) {
+      const start = new Date(record.start);
+      const end = new Date(record.end);
+      const minutes = (end - start) / 60000;
+      if (!Number.isFinite(minutes) || minutes <= 0) continue;
+      const startsOn = dayKey(start);
+      const endsOn = dayKey(end);
+      const day = byDate.get(startsOn);
+      const effective = record.effective !== false;
+      if (day && startsOn <= todayKey) {
+        day.minutes += minutes;
+        if (effective) day.effectiveMinutes += minutes;
+        activities.set(record.name, (activities.get(record.name) || 0) + minutes);
+      }
+      if (!includeTimeBands) continue;
+      for (const chartDay of days) {
+        if (chartDay.key < startsOn || chartDay.key > endsOn) continue;
+        const left = positionInDay(start, chartDay.key);
+        const width = positionInDay(end, chartDay.key) - left;
+        if (width > 0) chartDay.segments.push({ left, width, effective });
+      }
+    }
+    return {
+      minutes: days.reduce((sum, day) => sum + day.minutes, 0),
+      arc: days.reduce((sum, day) => sum + statsDayArc(day), 0),
+      activeDays: days.filter((day) => day.minutes > 0).length,
+      activities: [...activities].sort((a, b) => b[1] - a[1]),
+    };
+  }
+  function positionInDay(date, key) {
+    const localDate = dayKey(date);
+    if (localDate < key) return 0;
+    if (localDate > key) return 100;
+    return (date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60) / 14.4;
+  }
+  function statsDayArc(day) { return Math.floor(day.effectiveMinutes / 5); }
+  function statsDuration(minutes) {
+    if (minutes > 0 && minutes < 1) return '1分未満';
+    const whole = Math.floor(minutes);
+    const hours = Math.floor(whole / 60);
+    const remaining = whole % 60;
+    if (!hours) return `${remaining}分`;
+    return remaining ? `${hours}時間${remaining}分` : `${hours}時間`;
+  }
+  function heatLevel(arc) {
+    if (arc >= 48) return 4;
+    if (arc >= 24) return 3;
+    if (arc >= 12) return 2;
+    return arc > 0 ? 1 : 0;
+  }
+  function statsDayLabel(day) {
+    return `${day.date.toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' })}、${statsDayArc(day)} ARC、記録した時間 ${statsDuration(day.minutes)}`;
+  }
+  function renderStatsWeek(days, todayKey) {
+    const rows = days.map((day) => {
+      const segments = day.segments.map(({ left, width, effective }) =>
+        `<span class="stats-segment ${effective ? '' : 'is-other'}" style="left:${left}%;width:${width}%"></span>`).join('');
+      const date = `${day.date.getMonth() + 1}/${day.date.getDate()}`;
+      const weekday = day.date.toLocaleDateString('ja-JP', { weekday: 'short' });
+      return `<button class="stats-day-row" type="button" data-stats-date="${day.key}" aria-label="${escapeHtml(statsDayLabel(day))}" ${day.key === todayKey ? 'aria-current="date"' : ''}>
+        <span class="stats-row-date">${date}<small>${weekday}</small></span>
+        <span class="stats-track" aria-hidden="true">${segments}</span>
+        <span class="stats-row-arc">${statsDayArc(day)} <small>ARC</small></span>
+      </button>`;
+    }).join('');
+    return `<div class="stats-week-scale" aria-hidden="true"><div><span>0</span><span>6</span><span>12</span><span>18</span><span>24時</span></div></div>
+      <div class="stats-week">${rows}</div>
+      <div class="stats-legend"><span><i class="stats-key"></i>ARC対象</span><span><i class="stats-key is-other"></i>その他</span></div>`;
+  }
+  function renderStatsMonth(days, todayKey) {
+    const weekdays = ['月', '火', '水', '木', '金', '土', '日'];
+    const leading = (days[0].date.getDay() + 6) % 7;
+    const blanks = '<span aria-hidden="true"></span>'.repeat(leading);
+    const cells = days.map((day) => {
+      if (day.key > todayKey) return `<span class="stats-cell is-future" aria-hidden="true">${day.date.getDate()}</span>`;
+      return `<button class="stats-cell" type="button" data-stats-date="${day.key}" data-level="${heatLevel(statsDayArc(day))}" aria-label="${escapeHtml(statsDayLabel(day))}" ${day.key === todayKey ? 'aria-current="date"' : ''}>${day.date.getDate()}</button>`;
+    }).join('');
+    const levels = [0, 1, 2, 3, 4].map((level) => `<i class="stats-key heat-key" data-level="${level}"></i>`).join('');
+    return `<div class="stats-calendar"><div class="stats-weekdays" aria-hidden="true">${weekdays.map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="stats-cells">${blanks}${cells}</div></div>
+      <div class="stats-legend stats-heat-legend" aria-label="1日のARC。0、1から11、12から23、24から47、48以上"><span>0 ARC</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>48+ ARC</span></div>`;
+  }
+  function renderStats() {
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    const todayKey = dayKey(today);
+    const days = statisticsDates(today);
+    const month = statsView === 'month';
+    const summary = collectStatistics(days, state.records, todayKey, !month);
+    const formatDate = (day) => `${day.date.getMonth() + 1}/${day.date.getDate()}`;
+    const rangeLabel = month
+      ? days[0].date.toLocaleDateString('ja-JP', { year: 'numeric', month: 'long' })
+      : `${formatDate(days[0])} – ${formatDate(days[days.length - 1])}`;
+    if ($('#stats-range').textContent !== rangeLabel) $('#stats-range').textContent = rangeLabel;
+    $('#stats-next').disabled = statsOffset === 0;
+    $$('[data-stats-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.statsView === statsView)));
+    const chart = $('#stats-chart');
+    const focusedDay = chart.contains(document.activeElement) ? document.activeElement.dataset.statsDate : null;
+    const chartHtml = month ? renderStatsMonth(days, todayKey) : renderStatsWeek(days, todayKey);
+    if (chart.innerHTML !== chartHtml) {
+      chart.innerHTML = chartHtml;
+      if (focusedDay) $$('[data-stats-date]', chart).find((button) => button.dataset.statsDate === focusedDay)?.focus({ preventScroll: true });
+    }
+    $('#stats-time').textContent = statsDuration(summary.minutes);
+    $('#stats-arc').textContent = String(summary.arc);
+    $('#stats-active-days').textContent = `${summary.activeDays}日`;
+    $('#stats-status').textContent = statsStatus || (summary.activeDays ? '' : 'この期間の活動記録はありません。');
+    const activities = $('#stats-activities');
+    activities.hidden = !summary.activities.length;
+    $('.stats-activity-heading').hidden = !summary.activities.length;
+    activities.innerHTML = summary.activities.map(([name, minutes]) =>
+      `<li><strong>${escapeHtml(name)}</strong><span>${statsDuration(minutes)}</span>
+        <span class="stats-activity-track" aria-hidden="true"><span style="width:${minutes / summary.minutes * 100}%"></span></span></li>`).join('');
+    return days;
+  }
+  async function refreshStats() {
+    const request = ++statsRequest;
+    const token = sessionToken;
+    statsStatus = accountReady() ? '記録を同期中…' : '';
+    const days = renderStats();
+    if (!accountReady()) return;
+    const recordsAtRequest = new Map(state.records.map((record) => [record.id, record]));
+    const from = new Date(days[0].date);
+    from.setDate(from.getDate() - 1);
+    const to = new Date(days[days.length - 1].date);
+    if (to > new Date()) to.setTime(Date.now());
+    const query = new URLSearchParams({ from: dayKey(from), to: dayKey(to), tz_offset: String(to.getTimezoneOffset()) });
+    const isCurrent = () => request === statsRequest && token === sessionToken;
+    try {
+      const { records } = await api(`/v1/records?${query}`);
+      if (!isCurrent()) return;
+      mergeRemoteRecords(records, state.remoteUser?.id, recordsAtRequest);
+      save();
+      statsStatus = '';
+    } catch {
+      if (!isCurrent()) return;
+      statsStatus = '同期できなかったため、この端末に保存された記録を表示しています。';
+    }
+    renderStats();
+  }
   function renderAll() { displayDate(); renderGoals(); renderActivities(); renderTimeline(); updateActivityClock(); renderGroups(); }
 
   // Navigation is deliberately a delegated click so every screen switch has one touch target.
@@ -808,7 +967,30 @@ document.addEventListener('DOMContentLoaded', () => {
     $$('.nav-item').forEach((item) => { const active = item === button; item.classList.toggle('is-active', active); active ? item.setAttribute('aria-current', 'page') : item.removeAttribute('aria-current'); });
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (button.dataset.screen === 'groups') refreshGroups(false);
+    if (button.dataset.screen === 'stats') refreshStats();
   }));
+  $$('[data-stats-view]').forEach((button) => button.addEventListener('click', () => {
+    if (statsView === button.dataset.statsView) return;
+    statsView = button.dataset.statsView;
+    statsOffset = 0;
+    refreshStats();
+  }));
+  $('#stats-previous').addEventListener('click', () => {
+    statsOffset += 1;
+    refreshStats();
+  });
+  $('#stats-next').addEventListener('click', () => {
+    if (!statsOffset) return;
+    statsOffset -= 1;
+    refreshStats();
+  });
+  $('#stats-chart').addEventListener('click', (event) => {
+    const day = event.target.closest('[data-stats-date]');
+    if (!day) return;
+    $('[data-screen="today"]').click();
+    selectDate(day.dataset.statsDate);
+    $('#date-button').focus({ preventScroll: true });
+  });
   $('#day-goal-button').addEventListener('click', () => setGoal('day'));
   $('#goal-more').addEventListener('click', (event) => {
     const periods = $('#period-goals');

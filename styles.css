@@ -311,7 +311,7 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 650; letter-spacing: -.025e
 .settings-footer { color: #59656d; text-align: center; font: 10px "DM Mono", monospace; letter-spacing: .08em; padding: 14px 0 0; }
 .settings-footer span { color: var(--accent); margin: 0 5px; }
 
-.bottom-nav { position: fixed; z-index: 30; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, 880px); min-height: calc(70px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(3,1fr); padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: rgba(19,24,29,.94); border-top: 1px solid var(--line); backdrop-filter: blur(18px); }
+.bottom-nav { position: fixed; z-index: 30; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, 880px); min-height: calc(70px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(4,1fr); padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: rgba(19,24,29,.94); border-top: 1px solid var(--line); backdrop-filter: blur(18px); }
 .nav-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 3px; border: 0; background: transparent; color: #69767d; font-size: 10px; }
 .nav-item.is-active { color: var(--accent); }
 .nav-item { min-height: 48px; }
@@ -946,3 +946,104 @@ button.log-row:hover { background: #21221b; }
   .goal-line { gap: 5px; }
   .goal-line .goal-entry { gap: 5px; }
 }
+
+/* Activity statistics */
+.nav-icon-stats:before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  bottom: 2px;
+  width: 3px;
+  height: 7px;
+  background: currentColor;
+  box-shadow: 5px -3px currentColor, 10px -7px currentColor;
+}
+.stats-header, .stats-period {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stats-header { margin: 4px 0 10px; }
+.stats-header h1 { margin: 0; }
+.stats-view-picker { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line-strong); border-radius: 8px; }
+.stats-view-picker button, .stats-arrow {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+.stats-view-picker button { padding-inline: 10px; }
+.stats-view-picker button[aria-pressed="true"] { background: var(--panel-strong); color: var(--accent); }
+.stats-arrow { font-size: 24px; line-height: 1; }
+.stats-arrow:not(:disabled):hover { background: var(--panel-strong); }
+.stats-section { padding: 12px 0 16px; border-top: 1px solid var(--line-strong); }
+.stats-section h2 { margin: 0; font-size: 16px; }
+.stats-period { margin-bottom: 5px; }
+.stats-week-scale, .stats-day-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) 52px; gap: 8px; }
+.stats-week-scale { padding-inline: 3px; }
+.stats-week-scale div {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-soft);
+  font: 400 10px "DM Mono", monospace;
+}
+.stats-day-row {
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  padding: 2px 3px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+}
+.stats-day-row:hover { background: var(--panel-soft); }
+.stats-row-date, .stats-row-arc { font: 500 12px "DM Mono", monospace; white-space: nowrap; }
+.stats-row-date small, .stats-row-arc small { margin-left: 2px; color: var(--text-soft); font-size: 9px; }
+.stats-row-arc { text-align: right; }
+.stats-day-row[aria-current="date"] .stats-row-date { color: var(--accent); }
+.stats-track {
+  position: relative;
+  height: 16px;
+  overflow: hidden;
+  border-radius: 3px;
+  background-color: var(--panel-strong);
+  background-image: linear-gradient(90deg, var(--line-strong) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+.stats-segment { position: absolute; inset-block: 2px; min-width: 1px; background: var(--accent); border-radius: 1px; }
+.stats-segment.is-other, .stats-key.is-other { background: #82949d; }
+.stats-legend { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 12px; color: var(--text-soft); font-size: 11px; }
+.stats-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.stats-key { width: 9px; height: 9px; border-radius: 2px; background: var(--accent); }
+.stats-calendar { max-width: 500px; margin-inline: auto; }
+.stats-weekdays, .stats-cells { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.stats-weekdays { text-align: center; margin-bottom: 5px; color: var(--text-soft); font-size: 11px; }
+.stats-cell, .stats-key.heat-key { background: #212930; }
+.stats-cell { display: grid; place-items: center; min-height: 44px; padding: 0; border: 1px solid transparent; border-radius: 6px; font: 500 13px "DM Mono", monospace; }
+.stats-cell:hover { border-color: var(--text-soft); }
+.stats-cell[aria-current="date"] { border-color: var(--accent); }
+.stats-calendar [data-level="1"], .stats-key[data-level="1"] { background: #304529; }
+.stats-calendar [data-level="2"], .stats-key[data-level="2"] { background: #49682d; }
+.stats-calendar [data-level="3"], .stats-key[data-level="3"] { background: #80ae48; color: #11190a; }
+.stats-calendar [data-level="4"], .stats-key[data-level="4"] { background: var(--accent); color: #11190a; }
+.stats-cell.is-future { border: 1px dashed var(--line); background: transparent; color: var(--muted); }
+.stats-heat-legend { gap: 8px; }
+.stats-heat-scale .stats-key { width: 13px; height: 13px; }
+.stats-status { margin: 10px 0 0; color: var(--text-soft); font-size: 12px; text-align: center; }
+.stats-status:empty { display: none; }
+.stats-summary { display: grid; grid-template-columns: 1.5fr .75fr 1fr; gap: 8px; margin: 13px 0 18px; }
+.stats-summary dt { color: var(--text-soft); font-size: 11px; }
+.stats-summary dd { margin: 2px 0 0; font-size: clamp(16px, 4.7vw, 23px); font-weight: 700; }
+.stats-activity-heading { margin: 0 0 4px; font-size: 13px; }
+.stats-activities { list-style: none; padding: 0; margin: 0; }
+.stats-activities li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 8px 0; font-size: 13px; }
+.stats-activities strong { overflow-wrap: anywhere; }
+.stats-activities li > span:first-of-type { color: var(--text-soft); }
+.stats-activity-track { grid-column: 1 / -1; overflow: hidden; height: 4px; border-radius: 2px; background: var(--panel-strong); }
+.stats-activity-track span { display: block; height: 100%; background: var(--accent); }
