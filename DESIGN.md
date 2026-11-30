@@ -22,7 +22,7 @@ tokens:
     approach: "mobile-first, single-column"
     timeline: "720px height for 24h, 00:00–24:00"
   interaction:
-    minimum-target: "44px"
+    minimum-target: "48px"
     focus-outline: "3px solid #9DEAFF"
     focus-offset: "3px"
   motion:
@@ -46,7 +46,7 @@ Make the 24-hour timeline the main visual signature on the mobile, single-column
 
 ## Interaction and accessibility
 
-Keep the primary flow one tap: activity buttons start immediately and settings remain secondary. Make every interactive target at least 44px high and wide; give icon-only controls an accessible Japanese label. Show a clear keyboard-focus outline, and honor reduced-motion preferences by removing non-essential motion while retaining immediate state feedback.
+Keep the primary flow one tap: activity buttons start immediately and settings remain secondary. Make primary touch targets at least 48px high; keep icon-only controls at least 48px square and give each one an accessible Japanese label. Show a clear keyboard-focus outline, and honor reduced-motion preferences by removing non-essential motion while retaining immediate state feedback.
 
 ## Data and scoring boundaries
 
