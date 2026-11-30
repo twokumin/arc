@@ -973,7 +973,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div><div class="group-banner-actions"><button class="button button-outline button-small" data-join-group>招待コード入力</button>${group.is_host ? `<button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button>` : ''}</div></div>
+    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<div class="group-banner-actions"><button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button></div>` : ''}</div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row">${group.is_host ? `<button class="button button-outline button-small" data-group-delete="${escapeHtml(group.id)}">グループを削除</button>` : `<button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}">グループを退出</button>`}</div>
@@ -1265,6 +1265,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $$('.period-goal').forEach((button) => button.addEventListener('click', () => setGoal(button.dataset.period)));
   $('#date-button').addEventListener('click', openDatePicker);
   $('#groups-date-button').addEventListener('click', openDatePicker);
+  $('#join-group-toolbar').addEventListener('click', joinGroup);
   function selectDate(date) {
     const nextDate = date || dayKey();
     if (selectedDate !== nextDate) groupDay = null;
@@ -1340,6 +1341,36 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 
   $('#empty-preview-like').addEventListener('click', openLikePreview);
+  let activitySwipe = null;
+  let suppressActivityClickUntil = 0;
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const button = event.target.closest('[data-start-activity]');
+    if (!button) return;
+    activitySwipe = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, target: button, grid: button.closest('#activity-grid'), moved: false };
+  }, { passive: true });
+  document.addEventListener('pointermove', (event) => {
+    if (!activitySwipe || event.pointerId !== activitySwipe.pointerId) return;
+    if (!activitySwipe.moved && Math.hypot(event.clientX - activitySwipe.startX, event.clientY - activitySwipe.startY) < 10) return;
+    activitySwipe.moved = true;
+    const hovered = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-start-activity]');
+    activitySwipe.target = hovered && hovered.closest('#activity-grid') === activitySwipe.grid ? hovered : null;
+    activitySwipe.grid.querySelectorAll('.is-swipe-preview').forEach((item) => item.classList.remove('is-swipe-preview'));
+    activitySwipe.target?.classList.add('is-swipe-preview');
+    event.preventDefault();
+  }, { passive: false });
+  function finishActivitySwipe(event, activate) {
+    if (!activitySwipe || event.pointerId !== activitySwipe.pointerId) return;
+    const gesture = activitySwipe;
+    activitySwipe = null;
+    gesture.grid.querySelectorAll('.is-swipe-preview').forEach((item) => item.classList.remove('is-swipe-preview'));
+    if (!gesture.moved) return;
+    event.preventDefault();
+    suppressActivityClickUntil = Date.now() + 700;
+    if (activate && gesture.target) startActivity(gesture.target.dataset.startActivity, gesture.target.dataset.effective === 'true', gesture.target.dataset.activityId);
+  }
+  document.addEventListener('pointerup', (event) => finishActivitySwipe(event, true));
+  document.addEventListener('pointercancel', (event) => finishActivitySwipe(event, false));
   document.addEventListener('click', (event) => {
     const iconChoice = event.target.closest('[data-icon-choice]');
     if (iconChoice) {
@@ -1353,7 +1384,10 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     const start = event.target.closest('[data-start-activity]');
-    if (start) return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
+    if (start) {
+      if (Date.now() < suppressActivityClickUntil) { event.preventDefault(); return; }
+      return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
+    }
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
     const del = event.target.closest('[data-delete-activity]');
