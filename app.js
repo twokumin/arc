@@ -214,10 +214,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function displayDate() {
     const date = new Date(`${selectedDate}T12:00:00`);
-    $('#date-day').textContent = date.toLocaleDateString('en', { weekday: 'short' }).toUpperCase();
-    $('#date-label').textContent = date.toLocaleDateString('en', { month: 'short', day: 'numeric' }).toUpperCase();
+    const weekday = date.toLocaleDateString('ja-JP', { weekday: 'short' });
+    const dateLabel = `${date.getMonth() + 1}月${date.getDate()}日`;
+    $('#date-day').textContent = `・${weekday}`;
+    $('#date-label').textContent = dateLabel;
     $('#today-heading').textContent = selectedDate === dayKey() ? '今日の24時間' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
     const groupDateLabel = selectedDate === dayKey() ? '今日の記録' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
+    $('#date-button').setAttribute('aria-label', `${selectedDate === dayKey() ? '今日' : `${dateLabel}（${weekday}）`}の日付を選択`);
     $('#groups-date-label').textContent = groupDateLabel;
     $('#groups-date-button').setAttribute('aria-label', `${groupDateLabel}。共有記録の日付を選択`);
     $('#date-picker').value = selectedDate;
@@ -275,7 +278,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const top = Math.max(0, (start - dayStart) / 3600000 * hourH);
       const height = Math.max(27, Math.min(24 * hourH - top, (end - start) / 3600000 * hourH));
       const time = `${new Date(start).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}–${r.live ? '進行中' : new Date(end).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`;
-      return `<button class="timeline-block ${r.effective ? '' : 'is-other'} ${r.live ? 'is-live' : ''}" style="top:${top}px;height:${height}px" data-edit-record="${r.id || ''}" ${r.live ? 'data-live-record="true"' : ''}><span class="timeline-block-name">${escapeHtml(r.name)}${r.edited ? ' · 修正' : ''}</span><span class="timeline-block-time">${time}</span></button>`;
+      const activityLabel = `${escapeHtml(r.name)}${r.edited ? ' · 修正' : ''}`;
+      const position = `top:${top}px;height:${height}px`;
+      return r.live
+        ? `<div class="timeline-block ${r.effective ? '' : 'is-other'} is-live" style="${position}" role="note" aria-label="進行中の${escapeHtml(r.name)}、${time}。停止ボタンで記録を終了します"><span class="timeline-block-name">${activityLabel}</span><span class="timeline-block-time">${time}</span></div>`
+        : `<button type="button" class="timeline-block ${r.effective ? '' : 'is-other'}" style="${position}" data-edit-record="${r.id || ''}" aria-label="${escapeHtml(r.name)}、${time}。タップして記録を修正"><span class="timeline-block-name">${activityLabel}</span><span class="timeline-block-time">${time}</span></button>`;
     }).join('');
     $('#timeline-empty').classList.toggle('is-visible', records.length === 0);
     const completed = records.filter((r) => r.effective);
@@ -285,7 +292,7 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#effective-time').innerHTML = `${Math.floor(minutes)}<span>分</span>`;
     $('#block-count').innerHTML = `${records.length}<span>件</span>`;
     $('#arc-base-label').textContent = `有効な活動 ${Math.floor(minutes)}分`;
-    $('#arc-bonus-label').textContent = `ボーナス +${state.likes || 0}`;
+    $('#arc-bonus-label').textContent = `いいね +${state.likes || 0} ARC`;
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
@@ -306,7 +313,12 @@ document.addEventListener('DOMContentLoaded', () => {
       <label class="field-label" for="record-start">開始</label><input class="time-input" type="time" id="record-start" name="start" value="${startDate.toTimeString().slice(0, 5)}" required>
       <label class="field-label" for="record-end">終了</label><input class="time-input" type="time" id="record-end" name="end" value="${endDate.toTimeString().slice(0, 5)}" required>
       <label class="field-label" for="record-effective">ARC</label><select class="select-input" id="record-effective" name="effective"><option value="true" ${(record?.effective ?? true) ? 'selected' : ''}>対象</option><option value="false" ${record?.effective === false ? 'selected' : ''}>対象外</option></select>`;
-    openModal(record ? '記録を修正' : '記録を追加', '時刻を入力してタイムラインに反映します。', html, (data) => {
+    const recordDate = new Date(`${selectedDate}T12:00:00`);
+    const dateLabel = selectedDate === dayKey() ? '今日' : `${recordDate.getMonth() + 1}月${recordDate.getDate()}日`;
+    const description = record
+      ? '活動名、開始・終了時刻、ARC対象を修正できます。'
+      : `「${dateLabel}」に記録し忘れた活動を追加します。開始・終了時刻を入力してください。`;
+    openModal(record ? '記録を修正' : '記録を追加', description, html, (data) => {
       const [sh, sm] = data.get('start').split(':').map(Number);
       const [eh, em] = data.get('end').split(':').map(Number);
       const start = new Date(`${selectedDate}T00:00:00`); start.setHours(sh, sm, 0, 0);
