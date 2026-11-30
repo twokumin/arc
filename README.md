@@ -31,7 +31,7 @@ npx wrangler d1 execute arc-data --remote --file=migrations/0003_group_activity_
 
 Generate a VAPID key pair from `outputs/arc` with `node api/scripts/generate-vapid-keys.mjs`. Add `VAPID_PUBLIC_KEY` as a Worker variable and `VAPID_PRIVATE_KEY` as a Worker secret in Cloudflare. Keep the private key out of GitHub. `VAPID_SUBJECT` is already set to the ARC site in `api/wrangler.toml`. In the `api` directory, run `npx wrangler deploy` so the every-minute Cron Trigger is installed, or configure the same trigger in the Cloudflare dashboard. Then deploy the updated GitHub Pages files.
 
-On iPhone with iOS 16.4 or later, open ARC in Safari, choose Share → Add to Home Screen, launch ARC from its new icon, then enable notifications in Settings. The chosen local time is sent by the Worker once per day. Group members can opt into activity-start and every-10-ARC alerts; senders generate those alerts only in groups where they enabled timeline sharing. The Worker checks once a minute; Cloudflare currently lists 100,000 requests per day and 10 ms CPU per Cron invocation on the Free plan, so larger subscription lists may need batching or a paid plan. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
+On iPhone with iOS 16.4 or later, open ARC in Safari, choose Share → Add to Home Screen, launch ARC from its new icon, then enable notifications in Settings. The chosen local time is sent by the Worker once per day. Group members can opt into activity-start, every-10-ARC, and timeline-like alerts; activity alerts are sent only in groups where the activity owner enabled timeline sharing. The Worker checks once a minute; Cloudflare currently lists 100,000 requests per day and 10 ms CPU per Cron invocation on the Free plan, so larger subscription lists may need batching or a paid plan. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
 
 Keep the API URL and database ID as configuration, and never add account passwords or API tokens to this public repository.
 
@@ -39,6 +39,7 @@ Keep the API URL and database ID as configuration, and never add account passwor
 
 - Email-free account creation and recovery code rotation.
 - Host-only invite creation; each invite is hashed in D1, valid for one hour, and redeemable once.
+- Hosts can rename their groups and remove members; members can leave groups themselves.
 - Users can join multiple groups. Members choose whether their own past ARC and timeline are shared in each group. Goals are visible to group members.
 - Group reads and writes check the authenticated user and membership in the Worker.
 - Records and goals sync to the authenticated user's account; activities remain user-configurable.

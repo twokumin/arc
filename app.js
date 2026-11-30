@@ -8,6 +8,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const STORE = 'arc-prototype-v2';
   const SYNC_STORE_PREFIX = `${STORE}:sync:`;
+  const FIRST_SETUP_KEY = 'arc-first-setup-v1';
   const API_ROOT = String(window.ARC_API_URL || '').replace(/\/$/, '');
   const TOKEN_KEY = 'arc-session-token';
   const PUSH_DEVICE_KEY = 'arc-push-device-token';
@@ -54,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let statsStatus = '';
   let datePickerTrigger = null;
   let toastTimer;
+  let firstSetupDialogActive = false;
   let lastReportedMilestone = { day: '', arc: 0 };
 
   function syncStoreKey(userId) { return `${SYNC_STORE_PREFIX}${userId}`; }
@@ -161,13 +163,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     button.disabled = true;
-    status.textContent = 'この端末に3種類の通知を送信中…';
+    status.textContent = 'この端末に通知を送信中…';
     try {
       const { results } = await api('/v1/notifications/test', { method: 'POST', body: JSON.stringify({ device_token: deviceToken }) });
       const accepted = results.filter((result) => result.accepted).length;
-      if (accepted === 3) status.textContent = '3種類とも通知サーバーに受け付けられました。通知センターで確認してください。';
+      const total = results.length;
+      if (total && accepted === total) status.textContent = `${total}種類とも通知サーバーに受け付けられました。通知センターで確認してください。`;
       else if (results.some(({ status }) => [404, 410].includes(status))) status.textContent = '通知登録が期限切れです。通知をオンにし直してからお試しください。';
-      else status.textContent = `通知サーバー受付 ${accepted}/3件。受け付けられなかった通知があります。`;
+      else status.textContent = `通知サーバー受付 ${accepted}/${total}件。受け付けられなかった通知があります。`;
     } catch (error) {
       status.textContent = error.code === 'test_device_not_registered'
         ? 'このアカウントの通知登録が見つかりません。通知設定をオンにし直してください。'
@@ -245,7 +248,7 @@ document.addEventListener('DOMContentLoaded', () => {
       await savePushSubscription(subscription);
       save();
       checkbox.checked = true;
-      $('#activity-notification-status').textContent = '活動開始と10 ARCごとの通知を受け取ります。';
+      $('#activity-notification-status').textContent = '活動開始・10 ARC到達・いいねを通知します。';
     } catch (error) {
       state.activityNotifications = false;
       save();
@@ -299,7 +302,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!subscription) throw new Error('この端末の通知登録が見つかりません。オンにし直してください。');
       await savePushSubscription(subscription);
       notificationStatus(state.reminder.enabled ? `通知オン · 毎日 ${state.reminder.time || '08:00'}` : '朝の目標通知はオフです。');
-      $('#activity-notification-status').textContent = state.activityNotifications ? '活動開始と10 ARCごとの通知を受け取ります。' : 'グループ通知はオフです。';
+      $('#activity-notification-status').textContent = state.activityNotifications ? '活動開始・10 ARC到達・いいねを通知します。' : 'グループ通知はオフです。';
     } catch (error) {
       state.reminder.enabled = false;
       state.activityNotifications = false;
@@ -562,16 +565,15 @@ document.addEventListener('DOMContentLoaded', () => {
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
-  // Lucide icon paths (ISC/MIT); see assets/lucide-LICENSE.txt.
   function inlineIcon(name) {
     const paths = {
-      'book-open': '<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>',
-      dumbbell: '<path d="M17.596 12.768a2 2 0 1 0 2.829-2.829l-1.768-1.767a2 2 0 0 0 2.828-2.829l-2.828-2.828a2 2 0 0 0-2.829 2.828l-1.767-1.768a2 2 0 1 0-2.829 2.829z"/><path d="m2.5 21.5 1.4-1.4"/><path d="m20.1 3.9 1.4-1.4"/><path d="M5.343 21.485a2 2 0 1 0 2.829-2.828l1.767 1.768a2 2 0 1 0 2.829-2.829l-6.364-6.364a2 2 0 1 0-2.829 2.829l1.768 1.767a2 2 0 0 0-2.828 2.829z"/><path d="m9.6 14.4 4.8-4.8"/>',
-      'circle-dot': '<circle cx="12" cy="12" r="1"/><circle cx="12" cy="12" r="10"/>',
-      plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
-      heart: '<path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/>',
+      'book-open': '<path d="M12 7v14"/><path d="M3 18V5a1 1 0 0 1 1-1h3a5 5 0 0 1 5 5v12a4 4 0 0 0-4-3H4a1 1 0 0 1-1-1Z"/><path d="M21 18V5a1 1 0 0 0-1-1h-3a5 5 0 0 0-5 5v12a4 4 0 0 1 4-3h4a1 1 0 0 0 1-1Z"/>',
+      dumbbell: '<path d="m6.5 6.5 11 11"/><path d="m21 21-1-1"/><path d="m3 3 1 1"/><path d="m18 22 4-4"/><path d="m2 6 4-4"/><path d="m3 10 7-7"/><path d="m14 21 7-7"/>',
+      'circle-dot': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/>',
     };
-    return `<svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths['circle-dot']}</svg>`;
+    return `<svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths['circle-dot']}</svg>`;
   }
   function activityIcon(activity) {
     const defaultIcons = { study: 'book-open', exercise: 'dumbbell', meditation: 'circle-dot' };
@@ -596,16 +598,93 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   function confirmDestructive(title, description, actionLabel, action) {
-    openModal(title, description, '<p class="modal-alert">この操作を実行しますか？</p>', async () => {
-      try { await action(); }
-      catch (error) { notify(`操作できませんでした: ${error.message}`); return false; }
-    }, actionLabel);
+    openModal(title, description,
+      '<p class="modal-alert">この操作を実行しますか？</p>',
+      async () => {
+        try { await action(); }
+        catch (error) { notify(`操作できませんでした: ${error.message}`); return false; }
+      }, actionLabel);
   }
   function closeModal() {
+    if (firstSetupDialogActive) {
+      localStorage.setItem(FIRST_SETUP_KEY, 'skipped');
+      firstSetupDialogActive = false;
+    }
     $('#modal-backdrop').hidden = true;
     $('#modal-content').replaceChildren();
     datePickerTrigger?.focus({ preventScroll: true });
     datePickerTrigger = null;
+  }
+  function finishFirstSetup(status) {
+    localStorage.setItem(FIRST_SETUP_KEY, status);
+    firstSetupDialogActive = false;
+    closeModal();
+  }
+  function showHomeScreenSetup() {
+    firstSetupDialogActive = true;
+    $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">まずARCをホーム画面に追加</h2>
+      <p class="modal-subtitle">iPhoneで通知を使うには、ホーム画面からARCを開く必要があります。</p>
+      <ol class="setup-steps">
+        <li><span>01</span><div><strong>Safariの共有ボタン</strong><small>画面下の共有アイコンをタップ</small></div></li>
+        <li><span>02</span><div><strong>「ホーム画面に追加」</strong><small>追加を確定します</small></div></li>
+        <li><span>03</span><div><strong>ホーム画面のARCを開く</strong><small>次回起動時に通知を設定できます</small></div></li>
+      </ol>
+      <div class="modal-actions setup-actions">
+        <button class="button button-outline" type="button" id="setup-later">あとで</button>
+        <button class="button button-primary" type="button" id="setup-home-done">追加したらARCを開く</button>
+      </div>`;
+    $('#modal-backdrop').hidden = false;
+    $('#setup-later').addEventListener('click', () => finishFirstSetup('skipped'));
+    $('#setup-home-done').addEventListener('click', () => finishFirstSetup('waiting-home-screen'));
+  }
+  function showNotificationSetup() {
+    const supported = window.isSecureContext && 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+    const denied = supported && Notification.permission === 'denied';
+    const permissionGranted = supported && Notification.permission === 'granted';
+    const explanation = !supported
+      ? 'このブラウザではWeb通知を利用できません。iPhoneではSafariでホーム画面に追加したARCを開いてください。'
+      : denied
+        ? '通知がブロックされています。端末またはブラウザの設定でARCの通知を許可してください。'
+        : '通知を許可すると、受け取る通知の種類を設定画面から選べます。朝の目標通知は時刻も設定できます。';
+    firstSetupDialogActive = true;
+    $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">通知を設定</h2>
+      <p class="modal-subtitle">${explanation}</p>
+      <div class="setup-note"><strong>通知の内容はあとで選べます</strong><span>朝の目標通知とグループ通知を分けて設定できます。グループ通知では活動開始・10 ARC到達・いいねを受け取れます。</span></div>
+      <p class="notification-status setup-status" id="setup-notification-status" role="status" aria-live="polite"></p>
+      <div class="modal-actions setup-actions">
+        <button class="button button-outline" type="button" id="setup-later">あとで</button>
+        ${supported && !denied ? `<button class="button button-primary" type="button" id="setup-notifications">${permissionGranted ? '通知を準備する' : '通知を許可する'}</button>` : ''}
+      </div>`;
+    $('#modal-backdrop').hidden = false;
+    $('#setup-later').addEventListener('click', () => finishFirstSetup('skipped'));
+    $('#setup-notifications')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const status = $('#setup-notification-status');
+      button.disabled = true;
+      status.textContent = '通知を準備しています…';
+      try {
+        const subscription = await getOrCreatePushSubscription();
+        await savePushSubscription(subscription);
+        finishFirstSetup('complete');
+        notify('通知の準備ができたよ。受け取る内容は設定から選べるよ');
+      } catch (error) {
+        status.textContent = error.message || '通知を設定できませんでした。';
+        button.disabled = false;
+      }
+    });
+  }
+  function showFirstSetupIfNeeded() {
+    const setupStatus = localStorage.getItem(FIRST_SETUP_KEY);
+    if (setupStatus === 'complete' || setupStatus === 'skipped') return;
+    if (state.reminder.enabled || state.activityNotifications) {
+      localStorage.setItem(FIRST_SETUP_KEY, 'complete');
+      return;
+    }
+    if (isIOSDevice() && !isInstalledApp()) {
+      if (setupStatus !== 'waiting-home-screen') showHomeScreenSetup();
+      return;
+    }
+    showNotificationSetup();
   }
   function openLogoutModal() {
     openModal('この端末からログアウト', 'ログアウトすると、この端末に保存された記録・目標・ログイン情報を消去します。同期済みの記録はアカウントに残ります。', '<p class="modal-alert">未同期の記録を先に同期します。同期できない場合はログアウトを中止します。</p>', async () => {
@@ -868,7 +947,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">招待</button>` : ''}</div>
+    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<div class="group-banner-actions"><button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button></div>` : ''}</div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
@@ -902,6 +981,20 @@ document.addEventListener('DOMContentLoaded', () => {
         state.selectedGroup = result.group.id; await refreshGroups(false); notify('グループを作成したよ');
       } catch (error) { notify(`作成できません: ${error.message}`); return false; }
     });
+  }
+  function renameGroup(groupId) {
+    const group = state.groups.find((item) => item.id === groupId);
+    if (!group?.is_host) return;
+    openModal('グループ名を変更', 'ホストが変更できます。', `<label class="field-label" for="group-name">グループ名</label><input class="text-input" id="group-name" name="name" maxlength="48" value="${escapeHtml(group.name)}" required>`, async (data) => {
+      const name = data.get('name').trim();
+      if (!name) { notify('グループ名を入力してください'); return false; }
+      try {
+        const result = await api(`/v1/groups/${encodeURIComponent(groupId)}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+        group.name = result.group.name;
+        save(); renderGroups();
+        notify('グループ名を変更したよ');
+      } catch (error) { notify(`変更できません: ${error.message}`); return false; }
+    }, '変更する');
   }
   function joinGroup() {
     if (!accountReady()) return requireAccount(joinGroup);
@@ -1241,6 +1334,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (selectGroup) { state.selectedGroup = selectGroup.dataset.selectGroup; groupDay = null; renderGroups(); const group = state.groups.find((g) => g.id === state.selectedGroup); refreshGroupDay(group); return; }
     const invite = event.target.closest('[data-group-invite]');
     if (invite) return createInvite(invite.dataset.groupInvite);
+    const rename = event.target.closest('[data-group-rename]');
+    if (rename) return renameGroup(rename.dataset.groupRename);
     const refresh = event.target.closest('[data-refresh-group]');
     if (refresh) { const group = state.groups.find((g) => g.id === refresh.dataset.refreshGroup); return refreshGroupDay(group); }
     const leave = event.target.closest('[data-group-leave]');
@@ -1291,6 +1386,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('./service-worker.js', { scope: './' }).catch(() => {});
   refreshNotificationSetting();
   setConnection(accountReady());
+  showFirstSetupIfNeeded();
   if (accountReady()) {
     api('/v1/me').then((result) => { activateAccount(result.user); $('#display-name').value = state.profile; setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch((error) => {
       setConnection(false);

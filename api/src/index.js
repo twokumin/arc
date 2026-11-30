@@ -90,6 +90,23 @@ async function notifySharingGroups(env, user, message) {
   }
   return sent;
 }
+async function notifyUserDevices(env, userId, message) {
+  const result = await env.DB.prepare(`SELECT device_hash, endpoint, p256dh, auth_secret
+    FROM push_subscriptions WHERE user_id = ? AND activity_enabled = 1`).bind(userId).all();
+  for (const subscription of result.results) {
+    try {
+      const response = await sendWebPush(subscription, JSON.stringify({
+        title: message.title,
+        body: message.body,
+        tag: message.tag || 'arc-user-update',
+        url: 'https://twokumin.github.io/arc/',
+      }), env);
+      if (response.status === 404 || response.status === 410) {
+        await env.DB.prepare('DELETE FROM push_subscriptions WHERE device_hash = ?').bind(subscription.device_hash).run();
+      } else if (!response.ok) console.warn('ARC user notification delivery failed', response.status);
+    } catch (error) { console.warn('ARC user notification failed', error); }
+  }
+}
 function pathId(path, prefix) {
   const parts = path.split('/').filter(Boolean);
   return parts[0] === 'v1' && parts[1] === prefix ? parts[2] : null;
@@ -150,12 +167,12 @@ async function handle(request, env) {
     catch { return json({ error: 'invalid_timezone' }, 400, cors); }
     const pushUser = await auth(request, env);
     if (activityEnabled && !pushUser) return json({ error: 'authentication_required' }, 401, cors);
-    await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND device_hash <> ?').bind(endpoint, deviceHash).run();
     const existing = await env.DB.prepare('SELECT 1 FROM push_subscriptions WHERE device_hash = ?').bind(deviceHash).first();
     if (!existing) {
       const count = await env.DB.prepare('SELECT COUNT(*) AS count FROM push_subscriptions').first();
       if ((count?.count || 0) >= MAX_PUSH_SUBSCRIPTIONS) return json({ error: 'push_capacity_reached' }, 503, cors);
     }
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND device_hash <> ?').bind(endpoint, deviceHash).run();
     await env.DB.prepare(`INSERT INTO push_subscriptions (device_hash, user_id, endpoint, p256dh, auth_secret, reminder_time, timezone, reminder_enabled, activity_enabled)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(device_hash) DO UPDATE SET user_id = excluded.user_id, endpoint = excluded.endpoint, p256dh = excluded.p256dh,
@@ -229,7 +246,7 @@ async function handle(request, env) {
     if (typeof deviceToken !== 'string' || !/^[A-Za-z0-9_-]{40,100}$/.test(deviceToken)) {
       return json({ error: 'invalid_device_token' }, 400, cors);
     }
-    const subscription = await env.DB.prepare(`SELECT endpoint, p256dh, auth_secret FROM push_subscriptions
+    const subscription = await env.DB.prepare(`SELECT endpoint, p256dh, auth_secret, reminder_enabled, activity_enabled FROM push_subscriptions
       WHERE device_hash = ? AND user_id = ? AND (reminder_enabled = 1 OR activity_enabled = 1)`)
       .bind(await digest(deviceToken), user.id).first();
     if (!subscription) return json({ error: 'test_device_not_registered' }, 404, cors);
@@ -237,11 +254,15 @@ async function handle(request, env) {
     const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `notification-test:${user.id}`, cors);
     if (limited) return limited;
 
-    const messages = [
+    const messages = [];
+    if (subscription.reminder_enabled) messages.push(
       { kind: 'goal', title: '今日の目標を決めよう', body: '今日の目標を一言で決めて、ARCを始めよう。' },
+    );
+    if (subscription.activity_enabled) messages.push(
       { kind: 'activity', title: '仲間が活動を開始', body: '仲間が「勉強」を始めました。' },
       { kind: 'milestone', title: '仲間のARC', body: '仲間が10 ARCに到達しました。' },
-    ];
+      { kind: 'like', title: 'いいねが届いたよ', body: '仲間があなたのタイムラインにいいねしました。' },
+    );
     const results = [];
     for (const { kind, title, body: message } of messages) {
       try {
@@ -383,6 +404,14 @@ async function handle(request, env) {
     return json({ group: { id, name, host_user_id: user.id, sharing_enabled: false, is_host: true, members: [{ id: user.id, display_name: user.display_name, sharing_enabled: false }] } }, 201, cors);
   }
   const groupId = pathId(path, 'groups');
+  if (groupId && path === `/v1/groups/${groupId}` && method === 'PATCH') {
+    const group = await env.DB.prepare('SELECT id, name, host_user_id FROM groups WHERE id = ? AND host_user_id = ?').bind(groupId, user.id).first();
+    if (!group) return json({ error: 'host_only' }, 403, cors);
+    const data = await body(); const name = cleanName(data?.name, 48);
+    if (!name) return json({ error: 'group_name_required' }, 400, cors);
+    await env.DB.prepare('UPDATE groups SET name = ? WHERE id = ? AND host_user_id = ?').bind(name, groupId, user.id).run();
+    return json({ group: { id: group.id, name, host_user_id: user.id } }, 200, cors);
+  }
   if (groupId && path === `/v1/groups/${groupId}/presence` && method === 'GET') {
     if (!(await member(env, groupId, user.id))) return json({ error: 'not_a_member' }, 403, cors);
     const result = await env.DB.prepare(`SELECT p.user_id, p.activity_name AS name, p.starts_at AS start, p.effective, p.expires_at
@@ -537,6 +566,11 @@ async function handle(request, env) {
       SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM likes WHERE receiver_id = ? AND day = ?) < 5`)
       .bind(data.group_id, user.id, data.receiver_id, today, data.receiver_id, today).run();
     if (!result.meta.changes) return json({ error: 'daily_like_limit_or_duplicate' }, 409, cors);
+    await notifyUserDevices(env, data.receiver_id, {
+      title: 'いいねが届いたよ',
+      body: `${notificationText(user.display_name, 24) || '仲間'}さんがあなたのタイムラインにいいねしました。`,
+      tag: `arc-like-${uuid()}`,
+    });
     return json({ ok: true }, 201, cors);
   }
   if (path === '/v1/likes' && method === 'GET') {
