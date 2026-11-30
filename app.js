@@ -570,14 +570,21 @@ document.addEventListener('DOMContentLoaded', () => {
       'book-open': '<path d="M12 7v14"/><path d="M3 18V5a1 1 0 0 1 1-1h3a5 5 0 0 1 5 5v12a4 4 0 0 0-4-3H4a1 1 0 0 1-1-1Z"/><path d="M21 18V5a1 1 0 0 0-1-1h-3a5 5 0 0 0-5 5v12a4 4 0 0 1 4-3h4a1 1 0 0 0 1-1Z"/>',
       dumbbell: '<path d="m6.5 6.5 11 11"/><path d="m21 21-1-1"/><path d="m3 3 1 1"/><path d="m18 22 4-4"/><path d="m2 6 4-4"/><path d="m3 10 7-7"/><path d="m14 21 7-7"/>',
       'circle-dot': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>',
+      laptop: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M2 21h20M8 17l-1 4m9-4 1 4"/>',
+      coffee: '<path d="M10 2v2m4-2v2M4 7h14l-1 13H6L4 7Zm14 2h2a2 2 0 0 1 0 4h-2"/>',
+      utensils: '<path d="M3 2v7a3 3 0 0 0 6 0V2M6 2v20m12-20v20m0-20c4 4 4 10 0 12"/>',
+      moon: '<path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/>',
+      music: '<path d="M9 18V5l12-2v13M9 18a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Zm12-2a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Z"/>',
+      leaf: '<path d="M20 4c-8 0-14 3-14 10a6 6 0 0 0 6 6c7 0 10-7 8-16ZM4 21c2-5 6-8 12-11"/>',
+      briefcase: '<rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3m-13 5h18m-11 0v2h4v-2"/>',
+      book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5Zm0 0V22"/>',
       plus: '<path d="M12 5v14M5 12h14"/>',
       heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/>',
     };
     return `<svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths['circle-dot']}</svg>`;
   }
   function activityIcon(activity) {
-    const defaultIcons = { study: 'book-open', exercise: 'dumbbell', meditation: 'circle-dot' };
-    return inlineIcon(defaultIcons[activity.id] || activity.icon);
+    return inlineIcon(activity.icon);
   }
   function notify(message) {
     const toast = $('#toast');
@@ -884,13 +891,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
+    const icons = ['book-open', 'dumbbell', 'circle-dot', 'laptop', 'coffee', 'utensils', 'moon', 'music', 'leaf', 'briefcase', 'book'];
+    const selectedIcon = icons.includes(activity?.icon) ? activity.icon : (activity?.id === 'study' ? 'book-open' : activity?.id === 'exercise' ? 'dumbbell' : 'circle-dot');
+    const iconPicker = `<span class="field-label">アイコン</span><input type="hidden" name="icon" value="${selectedIcon}"><div class="activity-icon-picker" role="group" aria-label="活動アイコン">${icons.map((icon) => `<button class="icon-choice ${icon === selectedIcon ? 'is-selected' : ''}" type="button" data-icon-choice="${icon}" aria-label="${icon}を選択" aria-pressed="${icon === selectedIcon}">${inlineIcon(icon)}</button>`).join('')}</div>`;
     const html = `${textField('活動名', 'name', activity?.name || '', '例：研究')}
+      ${iconPicker}
       <label class="field-label" for="activity-kind">ARCに含める</label><select class="select-input" id="activity-kind" name="effective"><option value="true" ${activity?.effective !== false ? 'selected' : ''}>含める</option><option value="false" ${activity?.effective === false ? 'selected' : ''}>含めない</option></select>`;
-    openModal(isEdit ? '活動を編集' : '活動を追加', '自分が続けたい活動をシンプルに登録。', html, (data) => {
+    openModal(isEdit ? '活動を編集' : '活動を追加', 'アイコンと名前を選んで、自分の活動項目に。', html, (data) => {
       const name = data.get('name').trim();
       if (!name) return false;
-      if (isEdit) activity.name = name, activity.effective = data.get('effective') === 'true';
-      else state.activities.push({ id: crypto.randomUUID(), name, icon: 'circle-dot', effective: data.get('effective') === 'true' });
+      if (isEdit) activity.name = name, activity.icon = data.get('icon'), activity.effective = data.get('effective') === 'true';
+      else state.activities.push({ id: crypto.randomUUID(), name, icon: data.get('icon'), effective: data.get('effective') === 'true' });
       save(); renderActivities(); notify(isEdit ? '活動を更新したよ' : '活動を追加したよ');
     });
   }
@@ -1315,6 +1326,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('#empty-preview-like').addEventListener('click', openLikePreview);
   document.addEventListener('click', (event) => {
+    const iconChoice = event.target.closest('[data-icon-choice]');
+    if (iconChoice) {
+      const form = iconChoice.closest('form');
+      form.elements.icon.value = iconChoice.dataset.iconChoice;
+      form.querySelectorAll('[data-icon-choice]').forEach((button) => {
+        const selected = button === iconChoice;
+        button.classList.toggle('is-selected', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+      return;
+    }
     const start = event.target.closest('[data-start-activity]');
     if (start) return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
     const edit = event.target.closest('[data-edit-activity]');

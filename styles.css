@@ -335,6 +335,10 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 650; letter-spacing: -.025e
 .modal-form .field-label { margin-bottom: -6px; }
 .modal-form .text-input, .modal-form .time-input, .modal-form .select-input, .modal-form .textarea-input { width: 100%; min-height: 42px; }
 .modal-form .textarea-input { min-height: 78px; resize: vertical; }
+.activity-icon-picker { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.icon-choice { display: grid; place-items: center; min-height: 46px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text-soft); cursor: pointer; }
+.icon-choice .ui-icon { width: 21px; height: 21px; }
+.icon-choice:hover, .icon-choice.is-selected { border-color: var(--accent); color: var(--accent); background: rgba(185,243,107,.09); }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .modal-alert { padding: 12px; border: 1px solid rgba(185,243,107,.2); border-radius: 12px; background: rgba(185,243,107,.055); color: #cde9a9; font-size: 11px; overflow-wrap: anywhere; }
