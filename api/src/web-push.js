@@ -64,7 +64,7 @@ async function makeVapidToken(endpoint, env) {
 
 async function encryptPayload(subscription, payload) {
   const userPublicKey = decodeBase64Url(subscription.p256dh);
-  const authSecret = decodeBase64Url(subscription.auth);
+  const authSecret = decodeBase64Url(subscription.auth_secret);
   if (userPublicKey.length !== 65 || userPublicKey[0] !== 4 || authSecret.length !== 16) throw new Error('invalid_subscription_keys');
 
   const ephemeralKeys = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
