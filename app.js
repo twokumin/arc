@@ -1,3 +1,8 @@
+if (window.top !== window.self) {
+  try { window.top.location = window.self.location.href; }
+  catch { document.documentElement.style.display = 'none'; }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -590,6 +595,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (result !== false) closeModal();
     });
   }
+  function confirmDestructive(title, description, actionLabel, action) {
+    openModal(title, description, '<p class="modal-alert">この操作を実行しますか？</p>', async () => {
+      try { await action(); }
+      catch (error) { notify(`操作できませんでした: ${error.message}`); return false; }
+    }, actionLabel);
+  }
   function closeModal() {
     $('#modal-backdrop').hidden = true;
     $('#modal-content').replaceChildren();
@@ -781,7 +792,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const milestone = Math.floor(arc / 10) * 10;
       if (milestone >= 10 && milestone > lastReportedMilestone.arc) {
         lastReportedMilestone.arc = milestone;
-        api('/v1/arc-milestones', { method: 'POST', body: JSON.stringify({ day, arc: milestone }) }).catch(() => {
+        api('/v1/arc-milestones', { method: 'POST', body: JSON.stringify({ day, arc: milestone, tz_offset: new Date().getTimezoneOffset() }) }).catch(() => {
           if (lastReportedMilestone.day === day && lastReportedMilestone.arc === milestone) lastReportedMilestone.arc = milestone - 10;
         });
       }
@@ -1215,7 +1226,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
     const del = event.target.closest('[data-delete-activity]');
-    if (del) { state.activities = state.activities.filter((a) => a.id !== del.dataset.deleteActivity); save(); renderActivities(); notify('活動項目を削除したよ'); return; }
+    if (del) {
+      const activity = state.activities.find((item) => item.id === del.dataset.deleteActivity);
+      if (!activity) return;
+      return confirmDestructive('活動項目を削除', `「${activity.name}」を活動一覧から削除します。`, '削除する', () => {
+        state.activities = state.activities.filter((item) => item.id !== activity.id);
+        save(); renderActivities(); notify('活動項目を削除したよ');
+      });
+    }
     const editRecord = event.target.closest('[data-edit-record]');
     if (editRecord && !editRecord.dataset.liveRecord) return openRecordModal(state.records.find((r) => r.id === editRecord.dataset.editRecord));
     const selectGroup = event.target.closest('[data-select-group]');
@@ -1226,7 +1244,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (refresh) { const group = state.groups.find((g) => g.id === refresh.dataset.refreshGroup); return refreshGroupDay(group); }
     const leave = event.target.closest('[data-group-leave]');
     if (leave) {
-      api(`/v1/groups/${encodeURIComponent(leave.dataset.groupLeave)}/members`, { method: 'DELETE' }).then(() => { state.selectedGroup = ''; return refreshGroups(false); }).then(() => notify('グループを退出したよ')).catch((error) => notify(`退出できません: ${error.message}`)); return;
+      const group = state.groups.find((item) => item.id === leave.dataset.groupLeave);
+      if (!group) return;
+      return confirmDestructive('グループを退出', `「${group.name}」から退出します。`, '退出する', async () => {
+        await api(`/v1/groups/${encodeURIComponent(group.id)}/members`, { method: 'DELETE' });
+        state.selectedGroup = '';
+        await refreshGroups(false);
+        notify('グループを退出したよ');
+      });
     }
     if (event.target.closest('[data-preview-like]')) return openLikePreview();
     const like = event.target.closest('[data-like-group]');
@@ -1242,7 +1267,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     const removeMember = event.target.closest('[data-member-remove]');
-    if (removeMember) { api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return; }
+    if (removeMember) {
+      const group = state.groups.find((item) => item.id === removeMember.dataset.memberRemove);
+      const target = group?.members.find((item) => item.id === removeMember.dataset.userId);
+      if (!group || !target) return;
+      return confirmDestructive('メンバーを削除', `「${target.display_name}」を「${group.name}」から削除します。`, '削除する', async () => {
+        await api(`/v1/groups/${encodeURIComponent(group.id)}/members/${encodeURIComponent(target.id)}`, { method: 'DELETE' });
+        await refreshGroups(false);
+        notify('メンバーを削除したよ');
+      });
+    }
     const eventButton = event.target.closest('[data-create-event]');
     if (eventButton) openModal('予定を作成', '勉強会・合トレ・作業会など。', `${textField('予定名', 'name', '', '例：朝の作業会')}<label class="field-label" for="event-start">日時</label><input class="text-input" type="datetime-local" id="event-start" name="start" required>`, (data) => { notify(`「${data.get('name')}」を予定に追加したよ（端末内の試作）`); });
   });

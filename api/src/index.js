@@ -25,7 +25,17 @@ function safeDate(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
-function dateKey(value) { return /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value : null; }
+function dateKey(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : value;
+}
+function notificationText(value, max) {
+  return String(value || '').normalize('NFKC')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, ' ')
+    .replace(/\b(?:https?:\/\/|www\.)\S+/giu, '(リンク省略)')
+    .replace(/\s+/gu, ' ').trim().slice(0, max);
+}
 async function rateLimit(env, bindingName, key, cors) {
   const limiter = env[bindingName];
   if (!limiter || typeof limiter.limit !== 'function') return json({ error: 'rate_limit_unavailable' }, 503, cors);
@@ -67,6 +77,7 @@ async function notifySharingGroups(env, user, message) {
       const response = await sendWebPush(subscription, JSON.stringify({
         title: message.title,
         body: message.body,
+        tag: message.tag || 'arc-group-update',
         url: 'https://twokumin.github.io/arc/',
       }), env);
       if (response.status === 404 || response.status === 410) {
@@ -262,28 +273,55 @@ async function handle(request, env) {
     return json({ ok: true }, 200, cors);
   }
   if (path === '/v1/activity-starts' && method === 'POST') {
+    const limited = await rateLimit(env, 'ACTIVITY_START_LIMITER', `user:${user.id}`, cors);
+    if (limited) return limited;
     const data = await body();
-    const activity = cleanName(data?.activity, 80);
+    const activity = typeof data?.activity === 'string' ? notificationText(data.activity, 80) : '';
     if (!activity) return json({ error: 'activity_required' }, 400, cors);
+    const displayName = notificationText(user.display_name, 24) || '仲間';
     const sent = await notifySharingGroups(env, user, {
-      title: `${user.display_name}が活動を開始`,
-      body: `${user.display_name}が「${activity}」を始めました。`,
+      title: `${displayName}が活動を開始`,
+      body: `${displayName}が「${activity}」を始めました。`,
+      tag: `arc-activity-${uuid()}`,
     });
     return json({ ok: true, notified_devices: sent }, 200, cors);
   }
   if (path === '/v1/arc-milestones' && method === 'POST') {
+    const limited = await rateLimit(env, 'MILESTONE_LIMITER', `user:${user.id}`, cors);
+    if (limited) return limited;
     const data = await body();
     const day = dateKey(data?.day);
-    const arc = Math.floor(Number(data?.arc));
-    const milestone = Math.floor(arc / 10) * 10;
-    if (!day || !Number.isFinite(arc) || milestone < 10 || arc > 100000) return json({ error: 'invalid_milestone' }, 400, cors);
+    const offset = data?.tz_offset;
+    const arc = data?.arc;
+    if (!day || !Number.isInteger(offset) || offset < -840 || offset > 720 || !Number.isInteger(arc) || arc < 10 || arc > 100000 || arc % 10 !== 0) {
+      return json({ error: 'invalid_milestone' }, 400, cors);
+    }
+    const localToday = new Date(Date.now() - offset * 60000).toISOString().slice(0, 10);
+    if (day !== localToday) return json({ error: 'milestone_must_be_today' }, 400, cors);
+    const [year, month, date] = day.split('-').map(Number);
+    const dayStart = Date.UTC(year, month - 1, date) + offset * 60000;
+    const dayEnd = dayStart + 86400000;
+    const now = Date.now();
+    const records = await env.DB.prepare(`SELECT starts_at, ends_at FROM timeline_records
+      WHERE user_id = ? AND effective = 1 AND starts_at < ? AND ends_at > ? AND starts_at < ?`)
+      .bind(user.id, new Date(dayEnd).toISOString(), new Date(dayStart).toISOString(), new Date(now).toISOString()).all();
+    const effectiveMs = records.results.reduce((sum, record) => {
+      const start = Math.max(Date.parse(record.starts_at), dayStart);
+      const end = Math.min(Date.parse(record.ends_at), dayEnd, now);
+      return sum + Math.max(0, end - start);
+    }, 0);
+    const likes = await env.DB.prepare('SELECT COUNT(*) AS count FROM likes WHERE receiver_id = ? AND day = ?').bind(user.id, day).first();
+    const actualArc = Math.floor(effectiveMs / 300000) + Math.min(5, likes?.count || 0);
+    if (arc > actualArc) return json({ error: 'milestone_not_reached' }, 409, cors);
+    const milestone = arc;
     const updated = await env.DB.prepare(`INSERT INTO arc_milestones (user_id, day, milestone) VALUES (?, ?, ?)
       ON CONFLICT(user_id, day) DO UPDATE SET milestone = excluded.milestone, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE excluded.milestone > arc_milestones.milestone`).bind(user.id, day, milestone).run();
     if (!updated.meta.changes) return json({ ok: true, notified_devices: 0 }, 200, cors);
     const sent = await notifySharingGroups(env, user, {
-      title: `${user.display_name}のARC`,
+      title: `${notificationText(user.display_name, 24) || '仲間'}のARC`,
       body: `${milestone} ARCに到達しました。`,
+      tag: `arc-milestone-${user.id}-${day}-${milestone}`,
     });
     return json({ ok: true, milestone, notified_devices: sent }, 200, cors);
   }
@@ -517,6 +555,7 @@ export default {
         const response = await sendWebPush(subscription, JSON.stringify({
           title: '今日の目標を決めよう',
           body: '今日の目標を一言で決めて、ARCを始めよう。',
+          tag: 'arc-daily-goal',
           url: 'https://twokumin.github.io/arc/',
         }), env);
         if (response.status === 404 || response.status === 410) {

@@ -40,6 +40,22 @@ namespace_id = "2026113004"
   limit = 10
   period = 60
 
+[[ratelimits]]
+name = "ACTIVITY_START_LIMITER"
+namespace_id = "2026113005"
+
+  [ratelimits.simple]
+  limit = 6
+  period = 60
+
+[[ratelimits]]
+name = "MILESTONE_LIMITER"
+namespace_id = "2026113006"
+
+  [ratelimits.simple]
+  limit = 6
+  period = 60
+
 [vars]
 ALLOWED_ORIGIN = "https://twokumin.github.io"
 VAPID_SUBJECT = "https://twokumin.github.io/arc/"
