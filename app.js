@@ -157,11 +157,19 @@ document.addEventListener('DOMContentLoaded', () => {
     if (permission !== 'granted') throw new Error('通知が許可されていません。端末の通知設定からARCを許可してください。');
     const registration = await navigator.serviceWorker.register('./service-worker.js', { scope: './' });
     await navigator.serviceWorker.ready;
+    const applicationServerKey = decodeVapidKey(config.public_key);
     const existing = await registration.pushManager.getSubscription();
-    if (existing) return existing;
+    if (existing) {
+      const currentKey = existing.options.applicationServerKey;
+      const keyMatches = currentKey
+        && currentKey.byteLength === applicationServerKey.byteLength
+        && new Uint8Array(currentKey).every((byte, index) => byte === applicationServerKey[index]);
+      if (keyMatches) return existing;
+      await existing.unsubscribe();
+    }
     return registration.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: decodeVapidKey(config.public_key),
+      applicationServerKey,
     });
   }
   async function enableNotifications() {
