@@ -375,9 +375,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }).catch(() => { /* Pending stops remain on this device for the next sync. */ });
     return presenceWrites;
   }
-  function notifyActivityStart(activity) {
+  function notifyActivityStart({ id, name, start }) {
     if (!accountReady()) return;
-    api('/v1/activity-starts', { method: 'POST', body: JSON.stringify({ activity }) }).catch(() => {});
+    const body = JSON.stringify({ activity: name, activity_id: id, started_at: start, tz_offset: new Date(start).getTimezoneOffset() });
+    api('/v1/activity-starts', { method: 'POST', body }).catch(() => {});
   }
   function periodKey(period) {
     if (period === 'day') return selectedDate;
@@ -855,7 +856,7 @@ document.addEventListener('DOMContentLoaded', () => {
     save();
     renderAll();
     syncActivityPresence();
-    notifyActivityStart(name);
+    notifyActivityStart(state.current);
     if (activityId) focusActivityButton(activityId);
   }
   function updateActivityClock() {

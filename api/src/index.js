@@ -38,6 +38,16 @@ function notificationText(value, max) {
     .replace(/\b(?:https?:\/\/|www\.)\S+/giu, '(リンク省略)')
     .replace(/\s+/gu, ' ').trim().slice(0, max);
 }
+function activityStartMessage(displayName, activity, firstMorning = false) {
+  if (firstMorning) return {
+    title: `${displayName}が今日の活動を開始した！！`,
+    body: `「${activity}」を始めました。`,
+  };
+  return {
+    title: `${displayName}が活動を開始`,
+    body: `${displayName}が「${activity}」を始めました。`,
+  };
+}
 async function rateLimit(env, bindingName, key, cors) {
   const limiter = env[bindingName];
   if (!limiter || typeof limiter.limit !== 'function') return json({ error: 'rate_limit_unavailable' }, 503, cors);
@@ -258,8 +268,10 @@ async function handle(request, env) {
     if (subscription.reminder_enabled) messages.push(
       { kind: 'goal', title: '今日の目標を決めよう', body: '今日の目標を一言で決めて、ARCを始めよう。' },
     );
+    const testName = notificationText(user.display_name, 24) || '仲間';
     if (subscription.activity_enabled) messages.push(
-      { kind: 'activity', title: '仲間が活動を開始', body: '仲間が「勉強」を始めました。' },
+      { kind: 'activity', ...activityStartMessage(testName, '勉強') },
+      { kind: 'first_morning', ...activityStartMessage(testName, '勉強', true) },
       { kind: 'milestone', title: '仲間のARC', body: '仲間が10 ARCに到達しました。' },
       { kind: 'like', title: 'いいねが届いたよ', body: '仲間があなたのタイムラインにいいねしました。' },
     );
@@ -315,11 +327,35 @@ async function handle(request, env) {
     const data = await body();
     const activity = typeof data?.activity === 'string' ? notificationText(data.activity, 80) : '';
     if (!activity) return json({ error: 'activity_required' }, 400, cors);
+    const activityId = data?.activity_id;
+    const offset = data?.tz_offset;
+    const start = data?.started_at;
+    let morningDay = null;
+    if (activityId !== undefined || offset !== undefined || start !== undefined) {
+      const startedAt = typeof start === 'string' ? Date.parse(start) : NaN;
+      if (typeof activityId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(activityId)
+        || !Number.isFinite(startedAt) || !Number.isInteger(offset) || offset < -840 || offset > 720) {
+        return json({ error: 'invalid_activity_start' }, 400, cors);
+      }
+      const now = Date.now();
+      const localStart = new Date(startedAt - offset * 60_000);
+      if (startedAt >= now - 5 * 60_000 && startedAt <= now + 60_000 && localStart.getUTCHours() < 12) {
+        const day = localStart.toISOString().slice(0, 10);
+        const claim = await env.DB.prepare(`INSERT INTO activity_mornings (user_id, day, activity_id)
+          VALUES (?, ?, ?) ON CONFLICT(user_id, day) DO NOTHING`).bind(user.id, day, activityId).run();
+        if (claim.meta.changes) {
+          morningDay = day;
+        } else {
+          const first = await env.DB.prepare('SELECT activity_id FROM activity_mornings WHERE user_id = ? AND day = ?')
+            .bind(user.id, day).first();
+          if (first?.activity_id === activityId) return json({ ok: true, notified_devices: 0 }, 200, cors);
+        }
+      }
+    }
     const displayName = notificationText(user.display_name, 24) || '仲間';
     const sent = await notifySharingGroups(env, user, {
-      title: `${displayName}が活動を開始`,
-      body: `${displayName}が「${activity}」を始めました。`,
-      tag: `arc-activity-${uuid()}`,
+      ...activityStartMessage(displayName, activity, Boolean(morningDay)),
+      tag: morningDay ? `arc-morning-${user.id}-${morningDay}` : `arc-activity-${uuid()}`,
     });
     return json({ ok: true, notified_devices: sent }, 200, cors);
   }
