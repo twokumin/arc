@@ -1,3 +1,5 @@
+if (window.top !== window.self) window.top.location = window.location.href;
+
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -578,7 +580,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
     const del = event.target.closest('[data-delete-activity]');
-    if (del) { state.activities = state.activities.filter((a) => a.id !== del.dataset.deleteActivity); save(); renderActivities(); notify('活動項目を削除したよ'); return; }
+    if (del) {
+      if (!window.confirm('活動項目を一覧から削除しますか？過去の記録は残ります。')) return;
+      state.activities = state.activities.filter((a) => a.id !== del.dataset.deleteActivity); save(); renderActivities(); notify('活動項目を削除したよ'); return;
+    }
     const editRecord = event.target.closest('[data-edit-record]');
     if (editRecord && !editRecord.dataset.liveRecord) return openRecordModal(state.records.find((r) => r.id === editRecord.dataset.editRecord));
     const selectGroup = event.target.closest('[data-select-group]');
@@ -589,12 +594,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (refresh) { const group = state.groups.find((g) => g.id === refresh.dataset.refreshGroup); return refreshGroupDay(group); }
     const leave = event.target.closest('[data-group-leave]');
     if (leave) {
+      if (!window.confirm('このグループを退出しますか？再参加には招待が必要です。')) return;
       api(`/v1/groups/${encodeURIComponent(leave.dataset.groupLeave)}/members`, { method: 'DELETE' }).then(() => { state.selectedGroup = ''; return refreshGroups(false); }).then(() => notify('グループを退出したよ')).catch((error) => notify(`退出できません: ${error.message}`)); return;
     }
     const like = event.target.closest('[data-like-group]');
     if (like) { api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: like.dataset.likeGroup, receiver_id: like.dataset.likeUser }) }).then(() => notify('いいねを送ったよ')).catch((error) => notify(error.message === 'daily_like_limit' ? '今日のいいね上限に達しました' : `送信できません: ${error.message}`)); return; }
     const removeMember = event.target.closest('[data-member-remove]');
-    if (removeMember) { api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return; }
+    if (removeMember) {
+      if (!window.confirm('このメンバーをグループから削除しますか？')) return;
+      api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return;
+    }
     const eventButton = event.target.closest('[data-create-event]');
     if (eventButton) openModal('予定を作成', '勉強会・合トレ・作業会など。', `${textField('予定名', 'name', '', '例：朝の作業会')}<label class="field-label" for="event-start">日時</label><input class="text-input" type="datetime-local" id="event-start" name="start" required>`, (data) => { notify(`「${data.get('name')}」を予定に追加したよ（端末内の試作）`); });
   });
