@@ -276,7 +276,7 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 650; letter-spacing: -.025e
 .field-label { display: block; margin: 0 0 6px; color: var(--text-soft); font-size: 11px; }
 .inline-edit-row { display: flex; align-items: center; gap: 8px; }
 .text-input, .time-input, .select-input, .textarea-input {
-  min-width: 0; color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px; background: #11171c; padding: 10px 11px; font-size: 12px;
+  min-width: 0; color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px; background: #11171c; padding: 10px 11px; font-size: 16px;
 }
 .text-input { flex: 1; }
 .time-input { min-height: 38px; }
