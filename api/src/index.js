@@ -412,6 +412,12 @@ async function handle(request, env) {
     await env.DB.prepare('UPDATE groups SET name = ? WHERE id = ? AND host_user_id = ?').bind(name, groupId, user.id).run();
     return json({ group: { id: group.id, name, host_user_id: user.id } }, 200, cors);
   }
+  if (groupId && path === `/v1/groups/${groupId}` && method === 'DELETE') {
+    const group = await env.DB.prepare('SELECT id FROM groups WHERE id = ? AND host_user_id = ?').bind(groupId, user.id).first();
+    if (!group) return json({ error: 'host_only' }, 403, cors);
+    await env.DB.prepare('DELETE FROM groups WHERE id = ? AND host_user_id = ?').bind(groupId, user.id).run();
+    return json({ ok: true }, 200, cors);
+  }
   if (groupId && path === `/v1/groups/${groupId}/presence` && method === 'GET') {
     if (!(await member(env, groupId, user.id))) return json({ error: 'not_a_member' }, 403, cors);
     const result = await env.DB.prepare(`SELECT p.user_id, p.activity_name AS name, p.starts_at AS start, p.effective, p.expires_at
