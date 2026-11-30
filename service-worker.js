@@ -1,3 +1,5 @@
+self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
+
 self.addEventListener('push', (event) => {
   let message = {};
   try { message = event.data ? event.data.json() : {}; } catch { message = {}; }
@@ -5,7 +7,7 @@ self.addEventListener('push', (event) => {
     body: message.body || '今日の目標を決めて、ARCを始めよう。',
     icon: './assets/arc-mark.svg',
     badge: './assets/arc-mark.svg',
-    tag: 'arc-daily-goal',
+    tag: message.tag || 'arc-daily-goal',
     data: { url: message.url || self.registration.scope },
   }));
 });

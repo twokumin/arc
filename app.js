@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let sessionToken = localStorage.getItem(TOKEN_KEY) || '';
   let pendingAccountAction = null;
   let groupDay = null;
+  let likesForDay = { date: '', token: '', count: 0 };
   let groupPresence = { groupId: '', token: '', activities: [] };
   let presenceRead = 0;
   let presenceWrites = Promise.resolve();
@@ -142,6 +143,34 @@ document.addEventListener('DOMContentLoaded', () => {
     return Uint8Array.from(binary, (character) => character.charCodeAt(0));
   }
   function notificationStatus(message) { $('#notification-status').textContent = message; }
+  async function sendTestNotifications(event) {
+    const button = event.currentTarget;
+    const status = $('#test-notification-status');
+    if (isIOSDevice() && !isInstalledApp()) {
+      status.textContent = 'iPhoneのホーム画面からARCを開いてください。';
+      return;
+    }
+    const deviceToken = localStorage.getItem(PUSH_DEVICE_KEY);
+    if (!accountReady() || !deviceToken || !('Notification' in window) || Notification.permission !== 'granted') {
+      status.textContent = '共有アカウントに接続して、この端末の通知をオンにしてください。';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'この端末に3種類の通知を送信中…';
+    try {
+      const { results } = await api('/v1/notifications/test', { method: 'POST', body: JSON.stringify({ device_token: deviceToken }) });
+      const accepted = results.filter((result) => result.accepted).length;
+      if (accepted === 3) status.textContent = '3種類とも通知サーバーに受け付けられました。通知センターで確認してください。';
+      else if (results.some(({ status }) => [404, 410].includes(status))) status.textContent = '通知登録が期限切れです。通知をオンにし直してからお試しください。';
+      else status.textContent = `通知サーバー受付 ${accepted}/3件。受け付けられなかった通知があります。`;
+    } catch (error) {
+      status.textContent = error.code === 'test_device_not_registered'
+        ? 'このアカウントの通知登録が見つかりません。通知設定をオンにし直してください。'
+        : `テスト通知を送れませんでした。 ${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  }
   async function savePushSubscription(subscription) {
     await api('/v1/notifications/register', {
       method: 'POST',
@@ -453,9 +482,19 @@ document.addEventListener('DOMContentLoaded', () => {
       const active = state.groups.find((g) => g.id === state.selectedGroup);
       syncActivityPresence();
       if (active) await refreshGroupDay(active);
-      try { const likes = await api(`/v1/likes?date=${encodeURIComponent(selectedDate)}`); state.likes = likes.count; renderTimeline(); } catch { /* optional until first group exists */ }
+      await refreshReceivedLikes();
       if (announce) notify('グループを同期したよ');
     } catch (error) { setConnection(false); if (announce) notify(`同期できません: ${error.message}`); }
+  }
+  async function refreshReceivedLikes(date = selectedDate) {
+    if (!accountReady()) return;
+    const token = sessionToken;
+    try {
+      const { count } = await api(`/v1/likes?date=${encodeURIComponent(date)}`);
+      if (token !== sessionToken || date !== selectedDate) return;
+      likesForDay = { date, token, count };
+      renderTimeline();
+    } catch { /* Activity records still render if reactions are unavailable. */ }
   }
   async function refreshGroupDay(group) {
     if (!accountReady() || !group) { groupDay = null; renderGroups(); return; }
@@ -513,6 +552,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.hidden) return;
     syncActivityPresence();
     refreshGroupPresence();
+    refreshReceivedLikes();
   }
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -731,7 +771,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const completed = records.filter((r) => r.effective);
     const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
     const arc = Math.floor(minutes / 5);
-    $('#arc-score').textContent = String(arc);
+    const likes = likesForDay.date === selectedDate && likesForDay.token === sessionToken ? likesForDay.count : 0;
+    $('#arc-score').textContent = String(arc + likes);
+    $('#likes-count').textContent = String(likes);
+    $('#daily-likes-card').classList.toggle('is-hidden', !isToday);
     if (isToday && accountReady()) {
       const day = dayKey();
       if (lastReportedMilestone.day !== day) lastReportedMilestone = { day, arc: 0 };
@@ -746,7 +789,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const wholeMinutes = Math.floor(minutes);
     const hours = Math.floor(wholeMinutes / 60);
     $('#effective-time').textContent = hours ? `${hours}時間${wholeMinutes % 60}分` : `${wholeMinutes}分`;
-    $('#arc-bonus-label').textContent = state.likes ? `5分で1 ARC・いいね +${state.likes}` : '5分で1 ARC';
+    $('#arc-bonus-label').textContent = likes ? `5分で1 ARC・いいね +${likes}` : '5分で1 ARC';
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
@@ -809,17 +852,32 @@ document.addEventListener('DOMContentLoaded', () => {
         const left = Math.max(0, start / 1440 * 100); const width = Math.max(1, (end - start) / 1440 * 100);
         return `<span style="margin-left:${left}%;width:${width}%" title="${escapeHtml(r.activity_name || r.name)}"></span>`;
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
-      const like = !own && shared ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
+      const like = !own && shared && selectedDate === dayKey() ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
     content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">招待</button>` : ''}</div>
-      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
+      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
       <p class="group-policy">目標はメンバーに共有されます。いまの活動・過去の記録・ARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     renderGroupPresence();
     save(); renderSharingSettings();
+  }
+  function openLikePreview() {
+    openModal('いいねを試す', 'サンプルです。タップすると、相手に届く反応を確認できます。',
+      `<div class="member-card"><div class="member-top"><span class="member-avatar" aria-hidden="true">例</span>
+        <div class="member-meta"><span class="member-name">サンプルメンバー</span><span class="member-state">今日の記録</span></div></div>
+        <div class="member-card-actions"><span id="demo-like-status" role="status">いいね 0件</span>
+        <button class="like-button" type="button" id="demo-like-button" aria-pressed="false" autofocus>${inlineIcon('heart')} いいね</button></div></div>`,
+      () => {}, '閉じる');
+    $('#demo-like-button').addEventListener('click', (event) => {
+      const button = event.currentTarget;
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      button.setAttribute('aria-pressed', 'true');
+      button.classList.add('is-liked');
+      $('#demo-like-status').textContent = 'いいね 1件 · +1 ARC';
+    });
   }
   function renderSharingSettings() {
     $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>いまの活動・過去のタイムライン・ARCを共有</small></span><input type="checkbox" data-share-toggle="${escapeHtml(g.id)}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
@@ -1084,7 +1142,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const shouldFetch = accountReady();
     recordDayStatus = shouldFetch ? 'この日の記録を読み込み中…' : '';
     renderAll();
-    if (shouldFetch) refreshRecordDay(nextDate, request);
+    if (shouldFetch) {
+      refreshRecordDay(nextDate, request);
+      refreshReceivedLikes(nextDate);
+    }
     const group = state.groups.find((g) => g.id === state.selectedGroup);
     if (group) refreshGroupDay(group);
   }
@@ -1135,6 +1196,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     notify(`通知時刻を ${state.reminder.time} に保存したよ`);
   });
+  $('#send-test-notifications').addEventListener('click', sendTestNotifications);
   $('#activity-notifications-enabled').addEventListener('change', (event) => {
     if (event.currentTarget.checked) enableActivityNotifications();
     else disableActivityNotifications();
@@ -1165,8 +1227,19 @@ document.addEventListener('DOMContentLoaded', () => {
     if (leave) {
       api(`/v1/groups/${encodeURIComponent(leave.dataset.groupLeave)}/members`, { method: 'DELETE' }).then(() => { state.selectedGroup = ''; return refreshGroups(false); }).then(() => notify('グループを退出したよ')).catch((error) => notify(`退出できません: ${error.message}`)); return;
     }
+    if (event.target.closest('[data-preview-like]')) return openLikePreview();
     const like = event.target.closest('[data-like-group]');
-    if (like) { api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: like.dataset.likeGroup, receiver_id: like.dataset.likeUser }) }).then(() => notify('いいねを送ったよ')).catch((error) => notify(error.message === 'daily_like_limit' ? '今日のいいね上限に達しました' : `送信できません: ${error.message}`)); return; }
+    if (like) {
+      like.disabled = true;
+      const { likeGroup, likeUser } = like.dataset;
+      api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: likeGroup, receiver_id: likeUser, tz_offset: new Date().getTimezoneOffset() }) })
+        .then(() => { like.classList.add('is-liked'); like.textContent = 'いいね済み'; notify('いいねを送ったよ'); })
+        .catch((error) => {
+          like.disabled = false;
+          notify(error.code === 'daily_like_limit_or_duplicate' ? 'すでに送信済みか、相手が今日の上限に達しています。' : 'いいねを送信できませんでした。');
+        });
+      return;
+    }
     const removeMember = event.target.closest('[data-member-remove]');
     if (removeMember) { api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return; }
     const eventButton = event.target.closest('[data-create-event]');

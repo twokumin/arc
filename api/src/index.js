@@ -200,6 +200,38 @@ async function handle(request, env) {
     await env.DB.prepare('UPDATE users SET display_name = ? WHERE id = ?').bind(displayName, user.id).run();
     return json({ user: { id: user.id, display_name: displayName } }, 200, cors);
   }
+  if (path === '/v1/notifications/test' && method === 'POST') {
+    const data = await body();
+    const deviceToken = data?.device_token;
+    if (typeof deviceToken !== 'string' || !/^[A-Za-z0-9_-]{40,100}$/.test(deviceToken)) {
+      return json({ error: 'invalid_device_token' }, 400, cors);
+    }
+    const subscription = await env.DB.prepare(`SELECT endpoint, p256dh, auth_secret FROM push_subscriptions
+      WHERE device_hash = ? AND user_id = ? AND (reminder_enabled = 1 OR activity_enabled = 1)`)
+      .bind(await digest(deviceToken), user.id).first();
+    if (!subscription) return json({ error: 'test_device_not_registered' }, 404, cors);
+    if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return json({ error: 'push_not_configured' }, 503, cors);
+    const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `notification-test:${user.id}`, cors);
+    if (limited) return limited;
+
+    const messages = [
+      { kind: 'goal', title: '今日の目標を決めよう', body: '今日の目標を一言で決めて、ARCを始めよう。' },
+      { kind: 'activity', title: '仲間が活動を開始', body: '仲間が「勉強」を始めました。' },
+      { kind: 'milestone', title: '仲間のARC', body: '仲間が10 ARCに到達しました。' },
+    ];
+    const results = [];
+    for (const { kind, title, body: message } of messages) {
+      try {
+        const response = await sendWebPush(subscription, JSON.stringify({
+          title: `【テスト】${title}`, body: message, tag: `arc-test-${kind}`, url: 'https://twokumin.github.io/arc/',
+        }), env);
+        results.push({ kind, accepted: response.ok, status: response.status });
+      } catch {
+        results.push({ kind, accepted: false });
+      }
+    }
+    return json({ results }, 200, cors);
+  }
   if (path === '/v1/activity-presence' && (method === 'PUT' || method === 'DELETE')) {
     const data = await body();
     const id = data?.id;
@@ -433,7 +465,9 @@ async function handle(request, env) {
     const data = await body(); const sharing = await env.DB.prepare('SELECT enabled FROM member_sharing WHERE group_id = ? AND user_id = ?').bind(data?.group_id, data?.receiver_id).first();
     if (!sharing?.enabled || !(await member(env, data.group_id, user.id)) || !(await member(env, data.group_id, data.receiver_id))) return json({ error: 'not_allowed' }, 403, cors);
     if (user.id === data.receiver_id) return json({ error: 'self_like' }, 400, cors);
-    const today = new Date().toISOString().slice(0, 10);
+    const offset = data?.tz_offset ?? 0;
+    if (!Number.isInteger(offset) || offset < -840 || offset > 720) return json({ error: 'invalid_timezone_offset' }, 400, cors);
+    const today = new Date(Date.now() - offset * 60000).toISOString().slice(0, 10);
     const result = await env.DB.prepare(`INSERT OR IGNORE INTO likes (group_id, giver_id, receiver_id, day)
       SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM likes WHERE receiver_id = ? AND day = ?) < 5`)
       .bind(data.group_id, user.id, data.receiver_id, today, data.receiver_id, today).run();
