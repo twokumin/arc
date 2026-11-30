@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=19">
+  <link rel="stylesheet" href="./styles.css?v=20">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -148,18 +148,28 @@
       </section>
 
       <section class="screen" id="screen-groups" aria-labelledby="groups-heading">
-        <div class="date-row">
-          <div>
-            <h1 id="groups-heading">グループ</h1>
-          </div>
+        <div class="group-header">
+          <h1 id="groups-heading">グループ</h1>
           <div class="group-header-actions">
-            <button class="date-chip group-date-chip" id="groups-date-button" aria-label="共有記録の日付を選択" aria-haspopup="dialog" aria-controls="modal-card"><span id="groups-date-label">今日の記録</span><svg class="chevron ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
-            <button class="button button-outline button-small" id="join-group-toolbar" type="button">招待コード入力</button>
-            <button class="button button-primary button-small" id="create-group-button"><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>グループ</button>
+            <button class="button button-outline button-small" id="join-group-toolbar" type="button" aria-label="招待コードで参加">コードで参加</button>
+            <button class="button button-primary button-small" id="create-group-button" type="button" aria-label="グループを作成"><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>作成</button>
           </div>
         </div>
         <div class="group-switcher" id="group-switcher"></div>
-        <div class="group-content" id="group-content"></div>
+        <div class="group-content" id="group-content">
+          <div class="group-banner" id="group-banner"></div>
+          <section class="group-section group-members-section" aria-labelledby="group-members-heading">
+            <div class="group-section-heading">
+              <h3 id="group-members-heading">メンバーの24時間</h3>
+              <div class="group-record-actions">
+                <button class="date-chip group-date-chip" id="groups-date-button" aria-label="共有記録の日付を選択" aria-haspopup="dialog" aria-controls="modal-card"><span id="groups-date-label">今日</span><svg class="chevron ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+                <button class="button button-outline button-small" id="refresh-group-button" type="button" aria-label="メンバーの記録を更新">更新</button>
+              </div>
+            </div>
+            <div id="group-member-list"></div>
+          </section>
+          <div id="group-footer"></div>
+        </div>
         <div class="group-empty-card" id="group-empty-card">
           <h2>仲間と24時間を共有する</h2>
           <p>グループを作成するか、ホストから受け取った招待コードを入力して参加します。</p>
@@ -287,6 +297,6 @@
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./api-config.js?v=2" defer></script>
-  <script src="./app.js?v=25" defer></script>
+  <script src="./app.js?v=26" defer></script>
 </body>
 </html>

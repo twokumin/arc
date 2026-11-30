@@ -774,7 +774,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const dateLabel = `${date.getMonth() + 1}月${date.getDate()}日`;
     $('#date-day').textContent = weekday;
     $('#date-label').textContent = dateLabel;
-    const groupDateLabel = isToday ? '今日の記録' : `${dateLabel}の記録`;
+    const groupDateLabel = isToday ? '今日' : dateLabel;
     $('#date-button').setAttribute('aria-label', `${dateLabel}（${weekday}）。表示日を変更`);
     $('#quick-start').hidden = !isToday;
     $('#go-to-today').hidden = isToday;
@@ -956,7 +956,16 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#group-empty-card').classList.toggle('is-hidden', Boolean(group));
     const content = $('#group-content');
     content.classList.toggle('is-visible', Boolean(group));
-    if (!group) { content.replaceChildren(); renderSharingSettings(); return; }
+    const banner = $('#group-banner', content);
+    const memberList = $('#group-member-list', content);
+    const footer = $('#group-footer', content);
+    if (!group) {
+      banner.replaceChildren();
+      memberList.replaceChildren();
+      footer.replaceChildren();
+      renderSharingSettings();
+      return;
+    }
     const members = group.members || [];
     const goals = groupDay?.goals || [];
     const dayRecords = groupDay?.records || [];
@@ -981,9 +990,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<div class="group-banner-actions"><button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button></div>` : ''}</div>
-      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
-      <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
+    const hostActions = group.is_host ? `<div class="group-banner-actions">
+      <button class="button button-outline button-small" type="button" data-group-rename="${escapeHtml(group.id)}">名前変更</button>
+      <button class="button button-outline button-small" type="button" aria-label="メンバーを招待" data-group-invite="${escapeHtml(group.id)}">招待</button>
+    </div>` : '';
+    banner.innerHTML = `<div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${hostActions}`;
+    $('#refresh-group-button', content).dataset.refreshGroup = group.id;
+    const hasSharedMember = members.some((m) => m.id !== selfId && m.sharing_enabled);
+    memberList.innerHTML = memberCards || '<p class="empty-event">メンバーはいません。</p>';
+    if (!hasSharedMember) memberList.insertAdjacentHTML('beforeend', '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>');
+    footer.innerHTML = `<section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row">${group.is_host ? `<button class="button button-outline button-small" data-group-delete="${escapeHtml(group.id)}">グループを削除</button>` : `<button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}">グループを退出</button>`}</div>
       <p class="group-policy">目標はメンバーに共有されます。いまの活動・過去の記録・ARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     renderGroupPresence();
@@ -1434,7 +1450,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (selectGroup) { state.selectedGroup = selectGroup.dataset.selectGroup; groupDay = null; renderGroups(); const group = state.groups.find((g) => g.id === state.selectedGroup); refreshGroupDay(group); return; }
     const invite = event.target.closest('[data-group-invite]');
     if (invite) return createInvite(invite.dataset.groupInvite);
-    if (event.target.closest('[data-join-group]')) return joinGroup();
     const rename = event.target.closest('[data-group-rename]');
     if (rename) return renameGroup(rename.dataset.groupRename);
     const refresh = event.target.closest('[data-refresh-group]');
