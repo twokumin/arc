@@ -2,15 +2,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const STORE = 'arc-prototype-v2';
+  const API_ROOT = String(window.ARC_API_URL || '').replace(/\/$/, '');
+  const TOKEN_KEY = 'arc-session-token';
+  let sessionToken = localStorage.getItem(TOKEN_KEY) || '';
+  let pendingAccountAction = null;
+  let groupDay = null;
   const dayKey = (date = new Date()) => {
     const d = new Date(date);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
   const defaults = {
     activities: [
-      { id: 'study', name: '勉強', icon: '▤', effective: true },
-      { id: 'exercise', name: '運動', icon: '↗', effective: true },
-      { id: 'meditation', name: '瞑想', icon: '◉', effective: true },
+      { id: 'study', name: '勉強', icon: 'book-open', effective: true },
+      { id: 'exercise', name: '運動', icon: 'dumbbell', effective: true },
+      { id: 'meditation', name: '瞑想', icon: 'circle-dot', effective: true },
     ],
     records: [], current: null, goals: {}, profile: 'あなた', groups: [], selectedGroup: '',
     reminder: { enabled: false, time: '08:00' }, likes: 0, shared: {},
@@ -22,8 +27,135 @@ document.addEventListener('DOMContentLoaded', () => {
   let toastTimer;
 
   function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
+  async function api(path, options = {}) {
+    if (!API_ROOT) throw new Error('共有APIがまだ接続されていません');
+    const response = await fetch(`${API_ROOT}${path}`, {
+      ...options,
+      headers: { 'content-type': 'application/json', ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {}), ...(options.headers || {}) },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `API error (${response.status})`);
+    return data;
+  }
+  function accountReady() { return Boolean(sessionToken && API_ROOT); }
+  function setConnection(connected) {
+    $('#connection-label').textContent = connected ? 'グループ同期中' : (API_ROOT ? '端末内保存 · 未接続' : '端末内保存');
+    $('#account-status').textContent = connected ? '同期アカウント接続中' : '未接続';
+    $('#account-action').textContent = connected ? '復旧コードを使って別端末へ移行' : '共有アカウントを作成 / 復旧';
+  }
+  async function syncRecord(record) {
+    if (!accountReady()) return;
+    try { await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) }); }
+    catch (error) { notify(`記録は端末に保存済み。同期できません: ${error.message}`); }
+  }
+  async function syncGoal(period, key, text) {
+    if (!accountReady()) return;
+    try { await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: key, text }) }); }
+    catch (error) { notify(`目標は端末に保存済み。同期できません: ${error.message}`); }
+  }
+  function periodKey(period) {
+    if (period === 'day') return selectedDate;
+    const d = new Date(`${selectedDate}T12:00:00`);
+    if (period === 'month') return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const thursday = new Date(d); thursday.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7));
+    const year = thursday.getFullYear();
+    const jan4 = new Date(year, 0, 4);
+    const mondayOfWeek1 = new Date(jan4); mondayOfWeek1.setDate(jan4.getDate() - ((jan4.getDay() + 6) % 7));
+    const monday = new Date(thursday); monday.setDate(thursday.getDate() - ((thursday.getDay() + 6) % 7));
+    const week = 1 + Math.round((monday - mondayOfWeek1) / 604800000);
+    return `${year}-W${String(week).padStart(2, '0')}`;
+  }
+  async function pullRemoteData() {
+    if (!accountReady()) return;
+    const today = new Date(); const from = new Date(today); from.setDate(today.getDate() - 364);
+    const query = new URLSearchParams({ from: dayKey(from), to: dayKey(today), tz_offset: String(today.getTimezoneOffset()) });
+    const result = await api(`/v1/records?${query}`);
+    const remote = result.records.map((r) => ({ ...r, date: dayKey(new Date(r.start)), effective: Boolean(r.effective), edited: Boolean(r.edited) }));
+    const byId = new Map(state.records.map((r) => [r.id, r]));
+    remote.forEach((r) => byId.set(r.id, r)); state.records = [...byId.values()];
+    for (const period of ['day', 'week', 'month']) {
+      const key = periodKey(period); const value = await api(`/v1/goals?${new URLSearchParams({ period, period_key: key })}`);
+      if (value.text) state.goals[`${period}:${key}`] = value.text;
+    }
+    save(); renderAll();
+  }
+  async function uploadLocalData() {
+    const records = [...state.records];
+    if (state.current) {
+      const now = new Date(); records.push({ id: state.current.id || crypto.randomUUID(), name: state.current.name, start: state.current.start, end: now.toISOString(), effective: state.current.effective });
+    }
+    for (const record of records) await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) });
+    for (const [key, text] of Object.entries(state.goals)) {
+      const [period, ...parts] = key.split(':');
+      if (['day', 'week', 'month'].includes(period) && text) await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: parts.join(':'), text }) });
+    }
+  }
+  function showRecoveryCode(code) {
+    closeModal();
+    $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">復旧コードを保存</h2><p class="modal-subtitle">このコードは今回だけ表示。別端末で復元すると、新しいコードに更新されます。</p><div class="code-box" id="recovery-code-value">${escapeHtml(code)}</div><p class="modal-alert">紙やパスワード管理アプリに保存してください。閉じた後は再表示できません。</p><div class="modal-actions"><button class="button button-outline" type="button" id="copy-recovery-code">コードをコピー</button><button class="button button-primary" type="button" id="confirm-recovery-saved">保存した</button></div>`;
+    $('#modal-backdrop').hidden = false;
+    $('#copy-recovery-code').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(code); notify('復旧コードをコピーしたよ'); }
+      catch { notify('復旧コードを選択してコピーしてね'); }
+    });
+    $('#confirm-recovery-saved').addEventListener('click', () => {
+      closeModal();
+      const action = pendingAccountAction; pendingAccountAction = null;
+      uploadLocalData().then(() => pullRemoteData()).then(() => refreshGroups(false)).then(() => action?.()).catch((error) => notify(`同期に失敗しました。端末の記録は残っています: ${error.message}`));
+    });
+  }
+  function openAccountModal() {
+    if (!API_ROOT) { notify('同期APIの接続設定がまだです'); return; }
+    openModal('共有アカウント', 'メールアドレスは不要。復旧コードを安全な場所に保存してね。', `${textField('表示名', 'display_name', state.profile || 'あなた', 'グループで表示する名前')}<label class="field-label" for="field-recovery">復旧コード（新規作成なら空欄）</label><input class="text-input" id="field-recovery" name="recovery_code" autocomplete="off" placeholder="以前のコードを入力">`, async (data) => {
+      const recovery = String(data.get('recovery_code') || '').trim();
+      const displayName = String(data.get('display_name') || '').trim() || 'あなた';
+      try {
+        const result = recovery
+          ? await api('/v1/recover', { method: 'POST', body: JSON.stringify({ recovery_code: recovery }) })
+          : await api('/v1/accounts', { method: 'POST', body: JSON.stringify({ display_name: displayName }) });
+        sessionToken = result.session_token; localStorage.setItem(TOKEN_KEY, sessionToken);
+        state.profile = result.user.display_name; state.remoteUser = result.user; $('#display-name').value = state.profile; save(); setConnection(true);
+        showRecoveryCode(result.recovery_code);
+        return false;
+      } catch (error) { notify(`接続できません: ${error.message}`); return false; }
+    });
+  }
+  async function refreshGroups(announce = true) {
+    if (!accountReady()) { renderGroups(); return; }
+    try {
+      const result = await api('/v1/groups');
+      state.groups = result.groups; state.selectedGroup = state.groups.some((g) => g.id === state.selectedGroup) ? state.selectedGroup : (state.groups[0]?.id || '');
+      setConnection(true); save(); renderGroups();
+      const active = state.groups.find((g) => g.id === state.selectedGroup);
+      if (active) await refreshGroupDay(active);
+      try { const likes = await api(`/v1/likes?date=${encodeURIComponent(selectedDate)}`); state.likes = likes.count; renderTimeline(); } catch { /* optional until first group exists */ }
+      if (announce) notify('グループを同期したよ');
+    } catch (error) { setConnection(false); if (announce) notify(`同期できません: ${error.message}`); }
+  }
+  async function refreshGroupDay(group) {
+    if (!accountReady() || !group) { groupDay = null; renderGroups(); return; }
+    try {
+      const query = new URLSearchParams({ date: selectedDate, tz_offset: String(new Date().getTimezoneOffset()), week_key: periodKey('week'), month_key: periodKey('month') });
+      groupDay = await api(`/v1/groups/${encodeURIComponent(group.id)}/day?${query}`);
+      renderGroups();
+    } catch (error) { groupDay = null; notify(`グループを読み込めません: ${error.message}`); }
+  }
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function inlineIcon(name) {
+    const paths = {
+      'book-open': '<path d="M12 7v14"/><path d="M3 18V5a1 1 0 0 1 1-1h3a5 5 0 0 1 5 5v12a4 4 0 0 0-4-3H4a1 1 0 0 1-1-1Z"/><path d="M21 18V5a1 1 0 0 0-1-1h-3a5 5 0 0 0-5 5v12a4 4 0 0 1 4-3h4a1 1 0 0 0 1-1Z"/>',
+      dumbbell: '<path d="m6.5 6.5 11 11"/><path d="m21 21-1-1"/><path d="m3 3 1 1"/><path d="m18 22 4-4"/><path d="m2 6 4-4"/><path d="m3 10 7-7"/><path d="m14 21 7-7"/>',
+      'circle-dot': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/>',
+    };
+    return `<svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths['circle-dot']}</svg>`;
+  }
+  function activityIcon(activity) {
+    const defaultIcons = { study: 'book-open', exercise: 'dumbbell', meditation: 'circle-dot' };
+    return inlineIcon(defaultIcons[activity.id] || activity.icon);
   }
   function notify(message) {
     const toast = $('#toast');
@@ -37,42 +169,57 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#modal-backdrop').hidden = false;
     const first = $('#active-modal-form input, #active-modal-form textarea, #active-modal-form select');
     first?.focus();
-    $('#active-modal-form').addEventListener('submit', (event) => {
+    $('#active-modal-form').addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (onSubmit(new FormData(event.currentTarget)) !== false) closeModal();
+      const result = await onSubmit(new FormData(event.currentTarget));
+      if (result !== false) closeModal();
     });
   }
   function closeModal() { $('#modal-backdrop').hidden = true; $('#modal-content').replaceChildren(); }
   function textField(label, name, value = '', placeholder = '') {
     return `<label class="field-label" for="field-${name}">${escapeHtml(label)}</label><input class="text-input" id="field-${name}" name="${name}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" maxlength="80" required>`;
   }
-  function goalKey(period) { return period === 'day' ? `day:${selectedDate}` : `${period}:${dayKey()}`; }
+  function goalKey(period) { return `${period}:${periodKey(period)}`; }
   function setGoal(period) {
     const labels = { day: '今日の目標', week: '今週の目標', month: '今月の目標' };
     openModal(labels[period], '続けやすいように、一言だけ決めておこう。', textField('目標', 'goal', state.goals[goalKey(period)] || '', '例：論文を1ページ読む'), (data) => {
       const value = data.get('goal').trim();
       if (!value) return false;
       state.goals[goalKey(period)] = value;
-      save(); renderGoals(); notify('目標を保存したよ');
+      save(); renderGoals(); syncGoal(period, periodKey(period), value); notify('目標を保存したよ');
     });
   }
   function renderGoals() {
     const today = state.goals[`day:${selectedDate}`] || '';
     const goalContent = $('#goal-content');
     goalContent.innerHTML = today
-      ? `<p>${escapeHtml(today)}</p><button class="text-button" id="goal-create-button">編集</button>`
-      : `<span class="goal-empty-mark" aria-hidden="true">＋</span><p>今日の目標を一言で決める</p><button class="text-button" id="goal-create-button">目標を入力</button>`;
-    $('#goal-create-button').addEventListener('click', () => setGoal('day'));
+      ? `<p>${escapeHtml(today)}</p><button class="text-button" type="button" data-edit-goal="day">編集</button>`
+      : `<span class="goal-empty-mark" aria-hidden="true"><svg class="ui-icon" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span><p>今日の目標を一言で決める</p><button class="text-button" type="button" data-edit-goal="day">目標を入力</button>`;
     $('#goal-edit-button').setAttribute('aria-label', today ? '今日の目標を編集' : '今日の目標を入力');
     $('#goal-nudge').classList.toggle('is-hidden', Boolean(today));
-    $('#week-goal-short').textContent = state.goals[goalKey('week')] || '目標を設定';
-    $('#month-goal-short').textContent = state.goals[goalKey('month')] || '目標を設定';
+    for (const [period, label] of [['week', '今週'], ['month', '今月']]) {
+      const goal = state.goals[goalKey(period)] || '';
+      $(`.period-goal[data-period="${period}"]`).setAttribute('aria-label', goal ? `${label}の目標: ${goal}。編集` : `${label}の目標を設定`);
+      $(`#${period}-goal-short`).textContent = goal || '目標を設定';
+    }
+  }
+  function openDatePicker() {
+    const picker = $('#date-picker');
+    picker.value = selectedDate;
+    if (typeof picker.showPicker === 'function') {
+      try { picker.showPicker(); return; } catch { /* fall through for browsers that reject showPicker */ }
+    }
+    picker.focus({ preventScroll: true });
+    picker.click();
   }
   function displayDate() {
     const date = new Date(`${selectedDate}T12:00:00`);
     $('#date-day').textContent = date.toLocaleDateString('en', { weekday: 'short' }).toUpperCase();
     $('#date-label').textContent = date.toLocaleDateString('en', { month: 'short', day: 'numeric' }).toUpperCase();
     $('#today-heading').textContent = selectedDate === dayKey() ? '今日の24時間' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
+    const groupDateLabel = selectedDate === dayKey() ? '今日の記録' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
+    $('#groups-date-label').textContent = groupDateLabel;
+    $('#groups-date-button').setAttribute('aria-label', `${groupDateLabel}。共有記録の日付を選択`);
     $('#date-picker').value = selectedDate;
   }
   function effective(activity) { return state.activities.find((a) => a.name === activity)?.effective ?? true; }
@@ -80,13 +227,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!state.current) return;
     const start = new Date(state.current.start).getTime();
     const end = Math.max(start + 60000, at.getTime());
-    state.records.push({ id: crypto.randomUUID(), name: state.current.name, start: state.current.start, end: new Date(end).toISOString(), date: dayKey(new Date(start)), effective: state.current.effective, edited: false });
+    const record = { id: state.current.id || crypto.randomUUID(), name: state.current.name, start: state.current.start, end: new Date(end).toISOString(), date: dayKey(new Date(start)), effective: state.current.effective, edited: false };
+    state.records.push(record); syncRecord(record);
     state.current = null;
   }
   function startActivity(name, isEffective = true) {
     if (selectedDate !== dayKey()) { notify('過去の記録を表示中です。今日に戻してから始めてね'); return; }
     endCurrent();
-    state.current = { name, start: new Date().toISOString(), effective: isEffective };
+    state.current = { id: crypto.randomUUID(), name, start: new Date().toISOString(), effective: isEffective };
     save(); renderAll(); notify(`${name}を記録中`);
   }
   function updateActivityClock() {
@@ -105,8 +253,8 @@ document.addEventListener('DOMContentLoaded', () => {
     } else $('#current-elapsed').textContent = '--:--';
   }
   function renderActivities() {
-    $('#activity-grid').innerHTML = state.activities.map((activity) => `<button class="activity-button ${state.current?.name === activity.name ? 'is-active' : ''}" data-start-activity="${escapeHtml(activity.name)}" data-effective="${activity.effective}"><span class="activity-icon">${escapeHtml(activity.icon || '•')}</span><strong>${escapeHtml(activity.name)}</strong><span class="activity-sub">${activity.effective ? '有効な時間' : 'その他'}</span></button>`).join('');
-    $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${escapeHtml(activity.icon || '•')}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${activity.id}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${activity.id}">削除</button></div>`).join('');
+    $('#activity-grid').innerHTML = state.activities.map((activity) => `<button class="activity-button ${state.current?.name === activity.name ? 'is-active' : ''}" data-start-activity="${escapeHtml(activity.name)}" data-effective="${activity.effective}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><span class="activity-sub">${activity.effective ? '有効な時間' : 'その他'}</span></button>`).join('');
+    $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${activity.id}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${activity.id}">削除</button></div>`).join('');
   }
   function recordsForDate() {
     const list = state.records.filter((r) => r.date === selectedDate).map((r) => ({ ...r, live: false }));
@@ -147,7 +295,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const name = data.get('name').trim();
       if (!name) return false;
       if (isEdit) activity.name = name, activity.effective = data.get('effective') === 'true';
-      else state.activities.push({ id: crypto.randomUUID(), name, icon: '•', effective: data.get('effective') === 'true' });
+      else state.activities.push({ id: crypto.randomUUID(), name, icon: 'circle-dot', effective: data.get('effective') === 'true' });
       save(); renderActivities(); notify(isEdit ? '活動を更新したよ' : '活動を追加したよ');
     });
   }
@@ -166,7 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (end <= start) { notify('終了時刻は開始時刻より後にしてね'); return false; }
       const item = { id: record?.id || crypto.randomUUID(), name: data.get('name').trim(), start: start.toISOString(), end: end.toISOString(), date: selectedDate, effective: data.get('effective') === 'true', edited: Boolean(record) };
       if (record) state.records = state.records.filter((r) => r.id !== record.id);
-      state.records.push(item); save(); renderTimeline(); notify(record ? '修正を記録したよ' : '記録を追加したよ');
+      state.records.push(item); save(); renderTimeline(); syncRecord(item); notify(record ? '修正を記録したよ' : '記録を追加したよ');
     });
   }
   function renderGroups() {
@@ -177,29 +325,70 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#group-empty-card').classList.toggle('is-hidden', Boolean(group));
     const content = $('#group-content');
     content.classList.toggle('is-visible', Boolean(group));
-    if (!group) { content.replaceChildren(); return; }
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.host ? 'あなたがホスト' : '参加メンバー'} · ${group.code}</p></div><button class="button button-outline button-small" data-group-invite="${group.id}">招待</button></div>
-      <div class="member-card"><div class="member-top"><span class="member-avatar self">${escapeHtml((state.profile || 'A').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(state.profile)}</span><span class="member-state">自分の記録はこの端末に保存中</span></div><strong class="member-arc">${$('#arc-score').textContent} ARC</strong></div><div class="member-card-actions"><span>共有設定：${state.shared[group.id] === false ? 'オフ' : 'オン'}</span><button class="like-button" data-like="${group.id}">♥ いいね</button></div></div>
-      <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${group.id}">＋ 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
-      <div class="group-join-row"><button class="button button-outline button-small" data-group-share="${group.id}">共有を${state.shared[group.id] === false ? 'オン' : 'オフ'}にする</button><button class="button button-outline button-small" data-group-leave="${group.id}">グループを退出</button></div>
-      <p class="group-policy">試作版：招待コード・グループ共有はこのブラウザ内の表示のみです。</p>`;
+    if (!group) { content.replaceChildren(); renderSharingSettings(); return; }
+    const members = group.members || [];
+    const goals = groupDay?.goals || [];
+    const dayRecords = groupDay?.records || [];
+    const selfId = state.remoteUser?.id;
+    const memberCards = members.map((m) => {
+      const own = m.id === selfId;
+      const shared = Boolean(m.sharing_enabled);
+      const records = own && !shared ? state.records.filter((r) => r.date === selectedDate) : dayRecords.filter((r) => r.user_id === m.id);
+      const seconds = records.reduce((sum, r) => sum + (r.effective ? Math.max(0, (new Date(r.ends_at || r.end) - new Date(r.starts_at || r.start)) / 1000) : 0), 0);
+      const arc = Math.floor(seconds / 300);
+      const goalItems = goals.filter((g) => g.user_id === m.id && g.text).map((g) => `<small>${{ day: '今日', week: '今週', month: '今月' }[g.period]}：${escapeHtml(g.text)}</small>`).join('');
+      const timeline = shared || own ? `<div class="member-timeline-preview">${records.map((r) => {
+        const start = new Date(r.starts_at || r.start).getHours() * 60 + new Date(r.starts_at || r.start).getMinutes();
+        const end = new Date(r.ends_at || r.end).getHours() * 60 + new Date(r.ends_at || r.end).getMinutes();
+        const left = Math.max(0, start / 1440 * 100); const width = Math.max(1, (end - start) / 1440 * 100);
+        return `<span style="margin-left:${left}%;width:${width}%" title="${escapeHtml(r.activity_name || r.name)}"></span>`;
+      }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
+      const like = !own && shared ? `<button class="like-button" data-like-group="${group.id}" data-like-user="${m.id}">${inlineIcon('heart')} いいね</button>` : '';
+      const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${group.id}" data-user-id="${m.id}">メンバーを削除</button>` : '';
+      return `<article class="member-card"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? '今日の記録' : '共有オフ'}</span>${like}${remove}</div></article>`;
+    }).join('');
+    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${group.id}">招待</button>` : ''}</div>
+      <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${group.id}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
+      <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${group.id}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
+      <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${group.id}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
+      <p class="group-policy">目標はメンバーに共有されます。過去の記録とARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     save(); renderSharingSettings();
   }
   function renderSharingSettings() {
-    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>過去のタイムラインとARCを共有</small></span><input type="checkbox" data-share-toggle="${g.id}" ${state.shared[g.id] === false ? '' : 'checked'}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
+    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>過去のタイムラインとARCを共有</small></span><input type="checkbox" data-share-toggle="${g.id}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
   }
   function createGroup() {
-    openModal('グループを作成', '仲間を招待して24時間を共有しよう。', textField('グループ名', 'name', '', '例：朝活チーム'), (data) => {
-      const group = { id: crypto.randomUUID(), name: data.get('name').trim(), code: Math.random().toString(36).slice(2, 8).toUpperCase(), host: true };
-      state.groups.push(group); state.selectedGroup = group.id; save(); renderGroups(); notify('グループを作成したよ');
+    if (!accountReady()) return requireAccount(createGroup);
+    openModal('グループを作成', 'メール不要。メンバーは一人で複数のグループに参加できます。', textField('グループ名', 'name', '', '例：朝活チーム'), async (data) => {
+      try {
+        const result = await api('/v1/groups', { method: 'POST', body: JSON.stringify({ name: data.get('name').trim() }) });
+        state.selectedGroup = result.group.id; await refreshGroups(false); notify('グループを作成したよ');
+      } catch (error) { notify(`作成できません: ${error.message}`); return false; }
     });
   }
   function joinGroup() {
-    openModal('招待コードで参加', 'この試作版では同じブラウザ内で作成したグループのみ参加できます。', textField('招待コード', 'code', '', '例：A1BC2D'), (data) => {
-      const group = state.groups.find((g) => g.code.toUpperCase() === data.get('code').trim().toUpperCase());
-      if (!group) { notify('この端末に該当するグループがありません'); return false; }
-      state.selectedGroup = group.id; save(); renderGroups(); notify('グループを開いたよ');
+    if (!accountReady()) return requireAccount(joinGroup);
+    openModal('招待コードで参加', '招待コードは1回だけ使えて、発行から1時間で期限切れになります。', textField('招待コード', 'code', '', 'ホストから受け取ったコード'), async (data) => {
+      try {
+        const result = await api('/v1/invites/redeem', { method: 'POST', body: JSON.stringify({ code: data.get('code').trim() }) });
+        state.selectedGroup = result.group.id; await refreshGroups(false); notify('グループに参加したよ');
+      } catch (error) { notify(error.message === 'invite_expired_or_used' ? '招待コードは期限切れか、使用済みです' : `参加できません: ${error.message}`); return false; }
     });
+  }
+  function requireAccount(action) {
+    if (accountReady()) return action();
+    if (!API_ROOT) { notify('共有APIの接続準備中です'); return; }
+    pendingAccountAction = action; openAccountModal();
+  }
+  async function createInvite(groupId) {
+    try {
+      const result = await api(`/v1/groups/${encodeURIComponent(groupId)}/invites`, { method: 'POST', body: '{}' });
+      const expires = new Date(result.expires_at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+      $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">招待コード</h2><p class="modal-subtitle">1回だけ使えます。${expires}に期限切れになります。</p><div class="code-box" id="invite-code-value">${escapeHtml(result.code)}</div><div class="modal-actions"><button class="button button-outline" type="button" id="copy-invite-code">コピー</button><button class="button button-primary" type="button" id="close-invite-code">閉じる</button></div>`;
+      $('#modal-backdrop').hidden = false;
+      $('#copy-invite-code').addEventListener('click', async () => { try { await navigator.clipboard.writeText(result.code); notify('招待コードをコピーしたよ'); } catch { notify(`招待コード: ${result.code}`); } });
+      $('#close-invite-code').addEventListener('click', closeModal);
+    } catch (error) { notify(`招待コードを作れません: ${error.message}`); }
   }
   function renderAll() { displayDate(); renderGoals(); renderActivities(); renderTimeline(); updateActivityClock(); renderGroups(); }
 
@@ -211,12 +400,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     $$('.nav-item').forEach((item) => { const active = item === button; item.classList.toggle('is-active', active); active ? item.setAttribute('aria-current', 'page') : item.removeAttribute('aria-current'); });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (button.dataset.screen === 'groups') refreshGroups(false);
   }));
-  $('#goal-create-button').addEventListener('click', () => setGoal('day'));
+  $('#goal-content').addEventListener('click', (event) => {
+    if (event.target.closest('[data-edit-goal="day"]')) setGoal('day');
+  });
   $('#goal-edit-button').addEventListener('click', () => setGoal('day'));
   $$('.period-goal').forEach((button) => button.addEventListener('click', () => setGoal(button.dataset.period)));
-  $('#date-button').addEventListener('click', () => $('#date-picker').showPicker?.());
-  $('#date-picker').addEventListener('change', (event) => { selectedDate = event.target.value || dayKey(); renderAll(); });
+  $('#date-button').addEventListener('click', openDatePicker);
+  $('#groups-date-button').addEventListener('click', openDatePicker);
+  $('#date-picker').addEventListener('change', (event) => { selectedDate = event.target.value || dayKey(); renderAll(); const group = state.groups.find((g) => g.id === state.selectedGroup); if (group) refreshGroupDay(group); });
   $('#stop-button').addEventListener('click', () => { endCurrent(); save(); renderAll(); notify('活動を記録したよ'); });
   $('#other-activity-button').addEventListener('click', () => openModal('別の行動', '今日だけの活動として記録します。', textField('活動名', 'name', '', '例：移動'), (data) => startActivity(data.get('name').trim(), false)));
   $('#add-activity-button').addEventListener('click', () => openActivityModal());
@@ -225,12 +418,17 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#create-group-button').addEventListener('click', createGroup);
   $('#empty-create-group').addEventListener('click', createGroup);
   $('#join-group-button').addEventListener('click', joinGroup);
-  $('#save-name-button').addEventListener('click', () => { state.profile = $('#display-name').value.trim() || 'あなた'; save(); renderGroups(); notify('表示名を保存したよ'); });
+  $('#save-name-button').addEventListener('click', async () => {
+    state.profile = $('#display-name').value.trim() || 'あなた'; save(); renderGroups();
+    if (accountReady()) { try { const result = await api('/v1/me', { method: 'PATCH', body: JSON.stringify({ display_name: state.profile }) }); state.remoteUser = result.user; save(); await refreshGroups(false); } catch (error) { notify(`表示名は端末に保存済み。同期できません: ${error.message}`); return; } }
+    notify('表示名を保存したよ');
+  });
   $('#display-name').value = state.profile;
   $('#notifications-enabled').checked = Boolean(state.reminder.enabled);
   $('#reminder-time').value = state.reminder.time || '08:00';
   $('#save-reminder-button').addEventListener('click', () => { state.reminder = { enabled: $('#notifications-enabled').checked, time: $('#reminder-time').value }; save(); notify('通知設定を保存したよ'); });
   $('#profile-button').addEventListener('click', () => { document.querySelector('[data-screen="settings"]').click(); $('#display-name').focus({ preventScroll: true }); });
+  $('#account-action').addEventListener('click', openAccountModal);
   $('#modal-close').addEventListener('click', closeModal);
   $('#modal-backdrop').addEventListener('click', (event) => { if (event.target.id === 'modal-backdrop' || event.target.closest('[data-close-modal]')) closeModal(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
@@ -245,23 +443,32 @@ document.addEventListener('DOMContentLoaded', () => {
     const editRecord = event.target.closest('[data-edit-record]');
     if (editRecord && !editRecord.dataset.liveRecord) return openRecordModal(state.records.find((r) => r.id === editRecord.dataset.editRecord));
     const selectGroup = event.target.closest('[data-select-group]');
-    if (selectGroup) { state.selectedGroup = selectGroup.dataset.selectGroup; renderGroups(); return; }
+    if (selectGroup) { state.selectedGroup = selectGroup.dataset.selectGroup; groupDay = null; renderGroups(); const group = state.groups.find((g) => g.id === state.selectedGroup); refreshGroupDay(group); return; }
     const invite = event.target.closest('[data-group-invite]');
-    if (invite) { const group = state.groups.find((g) => g.id === invite.dataset.groupInvite); navigator.clipboard?.writeText(group.code).then(() => notify(`招待コード ${group.code} をコピーしたよ`)).catch(() => notify(`招待コード：${group.code}`)); return; }
-    const share = event.target.closest('[data-group-share]');
-    if (share) { const id = share.dataset.groupShare; state.shared[id] = state.shared[id] === false; save(); renderGroups(); notify(`グループ共有を${state.shared[id] ? 'オン' : 'オフ'}にしたよ`); return; }
+    if (invite) return createInvite(invite.dataset.groupInvite);
+    const refresh = event.target.closest('[data-refresh-group]');
+    if (refresh) { const group = state.groups.find((g) => g.id === refresh.dataset.refreshGroup); return refreshGroupDay(group); }
     const leave = event.target.closest('[data-group-leave]');
-    if (leave) { state.groups = state.groups.filter((g) => g.id !== leave.dataset.groupLeave); state.selectedGroup = state.groups[0]?.id || ''; save(); renderGroups(); notify('グループを退出したよ'); return; }
-    const like = event.target.closest('[data-like]');
-    if (like) { state.likes = Math.min(5, (state.likes || 0) + 1); save(); renderTimeline(); renderGroups(); notify('いいねを記録したよ'); return; }
+    if (leave) {
+      api(`/v1/groups/${encodeURIComponent(leave.dataset.groupLeave)}/members`, { method: 'DELETE' }).then(() => { state.selectedGroup = ''; return refreshGroups(false); }).then(() => notify('グループを退出したよ')).catch((error) => notify(`退出できません: ${error.message}`)); return;
+    }
+    const like = event.target.closest('[data-like-group]');
+    if (like) { api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: like.dataset.likeGroup, receiver_id: like.dataset.likeUser }) }).then(() => notify('いいねを送ったよ')).catch((error) => notify(error.message === 'daily_like_limit' ? '今日のいいね上限に達しました' : `送信できません: ${error.message}`)); return; }
+    const removeMember = event.target.closest('[data-member-remove]');
+    if (removeMember) { api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return; }
     const eventButton = event.target.closest('[data-create-event]');
     if (eventButton) openModal('予定を作成', '勉強会・合トレ・作業会など。', `${textField('予定名', 'name', '', '例：朝の作業会')}<label class="field-label" for="event-start">日時</label><input class="text-input" type="datetime-local" id="event-start" name="start" required>`, (data) => { notify(`「${data.get('name')}」を予定に追加したよ（端末内の試作）`); });
   });
-  $('#sharing-settings').addEventListener('change', (event) => {
+  $('#sharing-settings').addEventListener('change', async (event) => {
     const id = event.target.dataset.shareToggle; if (!id) return;
-    state.shared[id] = event.target.checked; save(); renderGroups(); notify('共有設定を更新したよ');
+    try { await api(`/v1/groups/${encodeURIComponent(id)}/sharing`, { method: 'PATCH', body: JSON.stringify({ enabled: event.target.checked }) }); await refreshGroups(false); notify('このグループへの共有設定を更新したよ'); }
+    catch (error) { event.target.checked = !event.target.checked; notify(`共有を変更できません: ${error.message}`); }
   });
 
   renderAll();
+  setConnection(accountReady());
+  if (accountReady()) {
+    api('/v1/me').then((result) => { state.remoteUser = result.user; state.profile = result.user.display_name; $('#display-name').value = state.profile; save(); setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch(() => { sessionToken = ''; localStorage.removeItem(TOKEN_KEY); setConnection(false); });
+  }
   setInterval(() => { updateActivityClock(); if (selectedDate === dayKey()) renderTimeline(); }, 15000);
 });
