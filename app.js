@@ -973,7 +973,7 @@ document.addEventListener('DOMContentLoaded', () => {
     content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<div class="group-banner-actions"><button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button></div>` : ''}</div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
-      <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
+      <div class="group-join-row">${group.is_host ? `<button class="button button-outline button-small" data-group-delete="${escapeHtml(group.id)}">グループを削除</button>` : `<button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}">グループを退出</button>`}</div>
       <p class="group-policy">目標はメンバーに共有されます。いまの活動・過去の記録・ARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     renderGroupPresence();
     save(); renderSharingSettings();
@@ -1381,6 +1381,18 @@ document.addEventListener('DOMContentLoaded', () => {
         state.selectedGroup = '';
         await refreshGroups(false);
         notify('グループを退出したよ');
+      });
+    }
+    const deleteGroup = event.target.closest('[data-group-delete]');
+    if (deleteGroup) {
+      const group = state.groups.find((item) => item.id === deleteGroup.dataset.groupDelete);
+      if (!group?.is_host) return;
+      return confirmDestructive('グループを削除', `「${group.name}」と招待コード、メンバーとの共有設定を削除します。メンバー各自の個人記録は残ります。`, 'グループを削除', async () => {
+        await api(`/v1/groups/${encodeURIComponent(group.id)}`, { method: 'DELETE' });
+        state.selectedGroup = '';
+        groupDay = null;
+        await refreshGroups(false);
+        notify('グループを削除したよ');
       });
     }
     if (event.target.closest('[data-preview-like]')) return openLikePreview();
