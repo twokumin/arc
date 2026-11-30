@@ -570,6 +570,18 @@ document.addEventListener('DOMContentLoaded', () => {
       'book-open': '<path d="M12 7v14"/><path d="M3 18V5a1 1 0 0 1 1-1h3a5 5 0 0 1 5 5v12a4 4 0 0 0-4-3H4a1 1 0 0 1-1-1Z"/><path d="M21 18V5a1 1 0 0 0-1-1h-3a5 5 0 0 0-5 5v12a4 4 0 0 1 4-3h4a1 1 0 0 0 1-1Z"/>',
       dumbbell: '<path d="m6.5 6.5 11 11"/><path d="m21 21-1-1"/><path d="m3 3 1 1"/><path d="m18 22 4-4"/><path d="m2 6 4-4"/><path d="m3 10 7-7"/><path d="m14 21 7-7"/>',
       'circle-dot': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>',
+      car: '<path d="m5 11 1.5-5h11l1.5 5m-15 0h18v7H3v-7Zm3 7v2m12-2v2M6 14h2m8 0h2"/>',
+      footsteps: '<path d="M7 13c-2 0-3 2-3 4s1 3 3 3 4-2 4-4-2-3-4-3Zm9-9c-2 0-3 2-3 4s1 3 3 3 4-2 4-4-2-3-4-3ZM5 10l1-2m2 1 1-2m5 11 1-2m2 1 1-2"/>',
+      smartphone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+      bath: '<path d="M4 12V6a3 3 0 0 1 6 0v1m10 5v4a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-4h16ZM7 20v2m10-2v2"/>',
+      bed: '<path d="M3 4v16m18-8V8a2 2 0 0 0-2-2h-5v6H3m18 0H3v6h18v-6ZM7 9h.01M10 9h.01"/>',
+      'shopping-bag': '<path d="M5 8h14l1 13H4L5 8Zm4 0V6a3 3 0 0 1 6 0v2"/>',
+      house: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1V10Z"/>',
+      pencil: '<path d="m4 16.5-.8 4.3 4.3-.8L20 7.5 16.5 4 4 16.5ZM14.5 6l3.5 3.5"/>',
+      gamepad: '<path d="M6 8h12a4 4 0 0 1 3.8 5l-1 4a2 2 0 0 1-3.2 1l-3-2H9l-3 2a2 2 0 0 1-3.2-1l-1-4A4 4 0 0 1 6 8Zm1 3v4m-2-2h4m7-1h.01M18 14h.01"/>',
+      wrench: '<path d="M14 6a5 5 0 0 0-6.5 6.5L3 17a2 2 0 1 0 3 3l4.5-4.5A5 5 0 0 0 17 9l-3 3-3-3 3-3Z"/>',
+      alarm: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M5 3 2 6m17-3 3 3M9 21h6"/>',
+      water: '<path d="M12 3s7 8 7 12a7 7 0 0 1-14 0c0-4 7-12 7-12Z"/><path d="M9 16a3 3 0 0 0 3 3"/>',
       laptop: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M2 21h20M8 17l-1 4m9-4 1 4"/>',
       coffee: '<path d="M10 2v2m4-2v2M4 7h14l-1 13H6L4 7Zm14 2h2a2 2 0 0 1 0 4h-2"/>',
       utensils: '<path d="M3 2v7a3 3 0 0 0 6 0V2M6 2v20m12-20v20m0-20c4 4 4 10 0 12"/>',
@@ -891,7 +903,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
-    const icons = ['book-open', 'dumbbell', 'circle-dot', 'laptop', 'coffee', 'utensils', 'moon', 'music', 'leaf', 'briefcase', 'book'];
+    const icons = ['book-open', 'dumbbell', 'circle-dot', 'laptop', 'coffee', 'utensils', 'moon', 'music', 'leaf', 'briefcase', 'book', 'car', 'footsteps', 'smartphone', 'bath', 'bed', 'shopping-bag', 'house', 'pencil', 'gamepad', 'wrench', 'alarm', 'water'];
     const selectedIcon = icons.includes(activity?.icon) ? activity.icon : (activity?.id === 'study' ? 'book-open' : activity?.id === 'exercise' ? 'dumbbell' : 'circle-dot');
     const iconPicker = `<span class="field-label">アイコン</span><input type="hidden" name="icon" value="${selectedIcon}"><div class="activity-icon-picker" role="group" aria-label="活動アイコン">${icons.map((icon) => `<button class="icon-choice ${icon === selectedIcon ? 'is-selected' : ''}" type="button" data-icon-choice="${icon}" aria-label="${icon}を選択" aria-pressed="${icon === selectedIcon}">${inlineIcon(icon)}</button>`).join('')}</div>`;
     const html = `${textField('活動名', 'name', activity?.name || '', '例：研究')}
