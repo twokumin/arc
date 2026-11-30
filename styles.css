@@ -1047,3 +1047,39 @@ button.log-row:hover { background: #21221b; }
 .stats-activities li > span:first-of-type { color: var(--text-soft); }
 .stats-activity-track { grid-column: 1 / -1; overflow: hidden; height: 4px; border-radius: 2px; background: var(--panel-strong); }
 .stats-activity-track span { display: block; height: 100%; background: var(--accent); }
+
+/* iPhone status bar and current activity badges */
+.topbar {
+  --topbar-content-height: 70px;
+  height: calc(var(--topbar-content-height) + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+}
+@media (max-width: 480px) {
+  .topbar { --topbar-content-height: 62px; }
+}
+.member-avatar { position: relative; flex-shrink: 0; }
+.member-flame {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 1px solid #b36f3e;
+  border-radius: 50%;
+  background: #362419;
+  box-shadow: 0 0 8px #ff9a474d;
+  font-size: 12px;
+  line-height: 1;
+  animation: member-flame-glow 2.2s ease-in-out infinite;
+}
+.member-flame[hidden], .member-presence[hidden] { display: none; }
+.member-presence { display: block; color: var(--text-soft); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.member-avatar:has(.member-flame:not([hidden])) + .member-meta .member-presence { color: #ffb986; }
+@keyframes member-flame-glow {
+  50% { box-shadow: 0 0 12px #ff9a4790; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .member-flame { animation: none; }
+}

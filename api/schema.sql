@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS timeline_records (
 );
 CREATE INDEX IF NOT EXISTS timeline_user_start ON timeline_records(user_id, starts_at);
 
+CREATE TABLE IF NOT EXISTS activity_presence (
+  user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  activity_id TEXT NOT NULL,
+  activity_name TEXT,
+  starts_at TEXT NOT NULL,
+  effective INTEGER NOT NULL CHECK (effective IN (0, 1)),
+  expires_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS likes (
   group_id TEXT NOT NULL,
   giver_id TEXT NOT NULL,

@@ -9,6 +9,10 @@ document.addEventListener('DOMContentLoaded', () => {
   let sessionToken = localStorage.getItem(TOKEN_KEY) || '';
   let pendingAccountAction = null;
   let groupDay = null;
+  let groupPresence = { groupId: '', token: '', activities: [] };
+  let presenceRead = 0;
+  let presenceWrites = Promise.resolve();
+  let lastPresence = null;
   const dayKey = (date = new Date()) => {
     const d = new Date(date);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -20,7 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
       { id: 'meditation', name: '瞑想', icon: 'circle-dot', effective: true },
     ],
     records: [], current: null, goals: {}, profile: 'あなた', groups: [], selectedGroup: '',
-    reminder: { enabled: false, time: '08:00' }, activityNotifications: false, likes: 0, shared: {},
+    reminder: { enabled: false, time: '08:00' }, activityNotifications: false, likes: 0, shared: {}, presenceStops: [],
   };
   function freshState() {
     return {
@@ -296,6 +300,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     catch (error) { notify(`目標は端末に保存済み。同期できません: ${error.message}`); }
   }
+  function syncActivityPresence() {
+    const userId = state.remoteUser?.id;
+    if (!accountReady() || !userId) return Promise.resolve();
+    const token = sessionToken;
+    const isCurrent = () => token === sessionToken && userId === state.remoteUser?.id;
+    presenceWrites = presenceWrites.then(async () => {
+      if (!isCurrent()) return;
+      for (const id of state.presenceStops) {
+        if (!isCurrent()) return;
+        await api('/v1/activity-presence', { method: 'DELETE', body: JSON.stringify({ id }) });
+        if (!isCurrent()) return;
+        state.presenceStops = state.presenceStops.filter((pending) => pending !== id);
+        save();
+      }
+      const current = state.current;
+      if (!current || !state.groups.some((group) => group.sharing_enabled)) return;
+      if (!current.id) {
+        current.id = crypto.randomUUID();
+        save();
+      }
+      if (lastPresence?.token === token && lastPresence.id === current.id && Date.now() - lastPresence.at < 15 * 60 * 1000) return;
+      const { id, name, start, effective } = current;
+      await api('/v1/activity-presence', { method: 'PUT', body: JSON.stringify({ id, name, start, effective: effective !== false }) });
+      if (isCurrent()) lastPresence = { token, id, at: Date.now() };
+    }).catch(() => { /* Pending stops remain on this device for the next sync. */ });
+    return presenceWrites;
+  }
   function notifyActivityStart(activity) {
     if (!accountReady()) return;
     api('/v1/activity-starts', { method: 'POST', body: JSON.stringify({ activity }) }).catch(() => {});
@@ -420,6 +451,7 @@ document.addEventListener('DOMContentLoaded', () => {
       state.groups = result.groups; state.selectedGroup = state.groups.some((g) => g.id === state.selectedGroup) ? state.selectedGroup : (state.groups[0]?.id || '');
       setConnection(true); save(); renderGroups();
       const active = state.groups.find((g) => g.id === state.selectedGroup);
+      syncActivityPresence();
       if (active) await refreshGroupDay(active);
       try { const likes = await api(`/v1/likes?date=${encodeURIComponent(selectedDate)}`); state.likes = likes.count; renderTimeline(); } catch { /* optional until first group exists */ }
       if (announce) notify('グループを同期したよ');
@@ -427,6 +459,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function refreshGroupDay(group) {
     if (!accountReady() || !group) { groupDay = null; renderGroups(); return; }
+    refreshGroupPresence(group.id);
     const date = selectedDate;
     const token = sessionToken;
     const isCurrent = () => date === selectedDate && group.id === state.selectedGroup && token === sessionToken;
@@ -443,6 +476,43 @@ document.addEventListener('DOMContentLoaded', () => {
       renderGroups();
       notify(`グループを読み込めません: ${error.message}`);
     }
+  }
+  function renderGroupPresence() {
+    const current = groupPresence.groupId === state.selectedGroup && groupPresence.token === sessionToken;
+    const activities = new Map((current ? groupPresence.activities : [])
+      .filter((activity) => Date.parse(activity.expires_at) > Date.now())
+      .map((activity) => [activity.user_id, activity]));
+    $$('#group-content [data-presence-member]').forEach((card) => {
+      const userId = card.dataset.presenceMember;
+      const activity = userId === state.remoteUser?.id ? state.current : activities.get(userId);
+      const flame = $('.member-flame', card);
+      const label = $('.member-presence', card);
+      const effective = Boolean(activity && activity.effective !== false);
+      const message = activity ? `${effective ? 'ARC中' : '活動中'} · ${activity.name}` : '';
+      if (label.textContent !== message) label.textContent = message;
+      label.hidden = !activity;
+      flame.hidden = !effective;
+    });
+  }
+  async function refreshGroupPresence(groupId = state.selectedGroup) {
+    if (!accountReady() || !groupId || document.hidden || !$('#screen-groups').classList.contains('is-active')) return;
+    const request = ++presenceRead;
+    const token = sessionToken;
+    const isCurrent = () => request === presenceRead && groupId === state.selectedGroup && token === sessionToken;
+    try {
+      const { activities } = await api(`/v1/groups/${encodeURIComponent(groupId)}/presence`);
+      if (!isCurrent()) return;
+      groupPresence = { groupId, token, activities };
+    } catch {
+      if (!isCurrent()) return;
+      groupPresence = { groupId, token, activities: [] };
+    }
+    renderGroupPresence();
+  }
+  function refreshForegroundPresence() {
+    if (document.hidden) return;
+    syncActivityPresence();
+    refreshGroupPresence();
   }
   function escapeHtml(value = '') {
     return String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -491,6 +561,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         endCurrent();
         save();
+        await syncActivityPresence();
         await uploadLocalData();
         try { await api('/v1/session', { method: 'DELETE' }); }
         catch (error) { if (error.code !== 'authentication_required') throw error; }
@@ -567,6 +638,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const end = Math.max(start + 1, at.getTime());
     const record = { id: state.current.id || crypto.randomUUID(), name: state.current.name, start: state.current.start, end: new Date(end).toISOString(), date: dayKey(new Date(start)), effective: state.current.effective, edited: false };
     state.records.push(record); syncRecord(record);
+    if (accountReady() && state.current.id && !state.presenceStops.includes(state.current.id)) {
+      state.presenceStops = [...state.presenceStops, state.current.id];
+    }
     state.current = null;
   }
   function startActivity(name, isEffective = true, activityId = null) {
@@ -580,6 +654,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.current = { id: crypto.randomUUID(), activityId, name, start: startedAt.toISOString(), effective: isEffective };
     save();
     renderAll();
+    syncActivityPresence();
     notifyActivityStart(name);
     if (activityId) focusActivityButton(activityId);
   }
@@ -736,17 +811,18 @@ document.addEventListener('DOMContentLoaded', () => {
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
       const like = !own && shared ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
-      return `<article class="member-card"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}</span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
+      return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
     content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">招待</button>` : ''}</div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row"><button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}" ${group.is_host ? 'disabled' : ''}>グループを退出</button></div>
-      <p class="group-policy">目標はメンバーに共有されます。過去の記録とARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
+      <p class="group-policy">目標はメンバーに共有されます。いまの活動・過去の記録・ARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
+    renderGroupPresence();
     save(); renderSharingSettings();
   }
   function renderSharingSettings() {
-    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>過去のタイムラインとARCを共有</small></span><input type="checkbox" data-share-toggle="${escapeHtml(g.id)}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
+    $('#sharing-settings').innerHTML = state.groups.length ? state.groups.map((g) => `<label class="sharing-row"><span><strong>${escapeHtml(g.name)}</strong><small>いまの活動・過去のタイムライン・ARCを共有</small></span><input type="checkbox" data-share-toggle="${escapeHtml(g.id)}" ${g.sharing_enabled ? 'checked' : ''}></label>`).join('') : '<p class="field-help">グループを作るとここに表示されます。</p>';
   }
   function createGroup() {
     if (!accountReady()) return requireAccount(createGroup);
@@ -1021,6 +1097,7 @@ document.addEventListener('DOMContentLoaded', () => {
     endCurrent();
     save();
     renderAll();
+    syncActivityPresence();
     focusActivityButton(activityId);
     notify('活動を記録しました');
   });
@@ -1112,6 +1189,10 @@ document.addEventListener('DOMContentLoaded', () => {
       else notify(`同期できません: ${error.message}`);
     });
   }
+  window.addEventListener('online', refreshForegroundPresence);
+  document.addEventListener('visibilitychange', refreshForegroundPresence);
+  setInterval(() => refreshGroupPresence(), 30000);
+  setInterval(() => { if (!document.hidden) syncActivityPresence(); }, 60000);
   setInterval(() => { if (state.current) updateActivityClock(); }, 1000);
   setInterval(() => { if (selectedDate === dayKey()) renderTimeline(); }, 15000);
 });

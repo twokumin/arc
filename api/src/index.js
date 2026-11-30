@@ -2,6 +2,7 @@ import { sendWebPush } from './web-push.js';
 
 const SESSION_DAYS = 90;
 const INVITE_HOURS = 1;
+const PRESENCE_HOURS = 6;
 const MAX_GROUPS_PER_USER = 50;
 const MAX_MEMBERS_PER_GROUP = 100;
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -199,6 +200,35 @@ async function handle(request, env) {
     await env.DB.prepare('UPDATE users SET display_name = ? WHERE id = ?').bind(displayName, user.id).run();
     return json({ user: { id: user.id, display_name: displayName } }, 200, cors);
   }
+  if (path === '/v1/activity-presence' && (method === 'PUT' || method === 'DELETE')) {
+    const data = await body();
+    const id = data?.id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+      return json({ error: 'invalid_activity_id' }, 400, cors);
+    }
+    const now = Date.now();
+    if (method === 'DELETE') {
+      await env.DB.prepare(`UPDATE activity_presence SET activity_name = NULL, expires_at = ?
+        WHERE user_id = ? AND activity_id = ? AND activity_name IS NOT NULL`)
+        .bind(new Date(now).toISOString(), user.id, id).run();
+      return json({ ok: true }, 200, cors);
+    }
+    const name = typeof data.name === 'string' ? cleanName(data.name, 80) : '';
+    const start = typeof data.start === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(data.start) ? safeDate(data.start) : null;
+    if (!name || !start || Date.parse(start) > now + 60_000 || typeof data.effective !== 'boolean') {
+      return json({ error: 'invalid_activity_presence' }, 400, cors);
+    }
+    const expiresAt = new Date(now + PRESENCE_HOURS * 3600000).toISOString();
+    await env.DB.prepare(`INSERT INTO activity_presence (user_id, activity_id, activity_name, starts_at, effective, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET activity_id = excluded.activity_id, activity_name = excluded.activity_name,
+        starts_at = excluded.starts_at, effective = excluded.effective, expires_at = excluded.expires_at
+      WHERE (excluded.activity_id <> activity_presence.activity_id AND excluded.starts_at > activity_presence.starts_at)
+        OR (excluded.activity_id = activity_presence.activity_id AND excluded.starts_at = activity_presence.starts_at
+          AND activity_presence.activity_name IS NOT NULL)`)
+      .bind(user.id, id, name, start, data.effective ? 1 : 0, expiresAt).run();
+    return json({ ok: true }, 200, cors);
+  }
   if (path === '/v1/activity-starts' && method === 'POST') {
     const data = await body();
     const activity = cleanName(data?.activity, 80);
@@ -267,6 +297,17 @@ async function handle(request, env) {
     return json({ group: { id, name, host_user_id: user.id, sharing_enabled: false, is_host: true, members: [{ id: user.id, display_name: user.display_name, sharing_enabled: false }] } }, 201, cors);
   }
   const groupId = pathId(path, 'groups');
+  if (groupId && path === `/v1/groups/${groupId}/presence` && method === 'GET') {
+    if (!(await member(env, groupId, user.id))) return json({ error: 'not_a_member' }, 403, cors);
+    const result = await env.DB.prepare(`SELECT p.user_id, p.activity_name AS name, p.starts_at AS start, p.effective, p.expires_at
+      FROM group_members m
+      JOIN group_members viewer ON viewer.group_id = m.group_id AND viewer.user_id = ?
+      JOIN member_sharing s ON s.group_id = m.group_id AND s.user_id = m.user_id AND s.enabled = 1
+      JOIN activity_presence p ON p.user_id = m.user_id
+      WHERE m.group_id = ? AND p.activity_name IS NOT NULL AND p.expires_at > ?`)
+      .bind(user.id, groupId, new Date().toISOString()).all();
+    return json({ activities: result.results.map((row) => ({ ...row, effective: Boolean(row.effective) })) }, 200, cors);
+  }
   if (groupId && path === `/v1/groups/${groupId}/invites` && method === 'POST') {
     const group = await env.DB.prepare('SELECT id FROM groups WHERE id = ? AND host_user_id = ?').bind(groupId, user.id).first();
     if (!group) return json({ error: 'host_only' }, 403, cors);
