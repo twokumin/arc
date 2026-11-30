@@ -1,4 +1,6 @@
-if (window.top !== window.self) window.top.location = window.location.href;
+if (window.top !== window.self) {
+  try { window.top.location = window.location.href; } catch { /* Framed by a sandbox that blocks top navigation. */ }
+}
 
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
