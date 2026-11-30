@@ -2,13 +2,13 @@
 name: ARC
 tokens:
   color:
-    canvas: "#101419"
+    canvas: "#151613"
     surface: "#171E24"
     border: "rgba(222, 236, 245, .13)"
     border-strong: "rgba(222, 236, 245, .22)"
-    text: "#F3F6F7"
-    text-soft: "#B9C3C9"
-    accent-lime: "#B9F36B"
+    text: "#F3F0E7"
+    text-soft: "#D3CEC1"
+    accent-lime: "#DCE49F"
     time-focus-blue: "#9DEAFF"
   typography:
     font-family: "Manrope, 'Noto Sans JP', sans-serif"
@@ -20,7 +20,7 @@ tokens:
     scale: ["4px", "8px", "12px", "16px", "24px", "32px"]
   layout:
     approach: "mobile-first, single-column"
-    timeline: "720px height for 24h, 00:00–24:00"
+    timeline: "horizontal 00:00–24:00 scale followed by a chronological log"
   interaction:
     minimum-target: "48px"
     focus-outline: "3px solid #9DEAFF"
@@ -42,7 +42,7 @@ Use the charcoal canvas and near-flat surface to keep attention on the timeline 
 
 ## Timeline and layout
 
-Make the 24-hour timeline the main visual signature on the mobile, single-column screen. Show the full day from 00:00 to 24:00 in 24-hour time, keep the current-time line visible, and label recorded blocks with their activity. The vertical format uses the phone's available width for readable labels and tappable controls.
+Show the full day from 00:00 to 24:00 on one horizontal scale. Place the ARC total immediately above it. Put names, start and end times, and any manual or edited status in a chronological list below. Make each finished record row an edit control.
 
 ## Interaction and accessibility
 
