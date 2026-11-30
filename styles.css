@@ -943,3 +943,8 @@ button.log-row:hover { background: #21221b; }
   .goal-line { gap: 5px; }
   .goal-line .goal-entry { gap: 5px; }
 }
+
+
+#account-logout[hidden] {
+  display: none;
+}
