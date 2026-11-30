@@ -825,3 +825,121 @@ button.log-row:hover { background: #21221b; }
 .group-empty-card > p:not(.eyebrow) { margin-inline: 0; }
 .group-empty-card .empty-actions { justify-content: flex-start; }
 .goal-entry.has-goal::after { content: " →"; color: var(--muted); }
+
+.journal-date {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.journal-date-button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 52px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+}
+.journal-date-button #date-label {
+  font: 600 clamp(25px, 7vw, 34px)/1.2 "Hiragino Mincho ProN", "Yu Mincho", ui-serif, serif;
+  letter-spacing: -.045em;
+}
+.journal-date-button #date-day {
+  color: var(--muted);
+  font: 400 12px/1.4 "Noto Sans JP", sans-serif;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.journal-date-button .ui-icon { align-self: center; width: 14px; color: var(--muted); }
+#go-to-today { padding-inline: 0; }
+.quick-start { margin: 0 0 8px; }
+.quick-status {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  gap: 8px;
+  padding: 4px 0;
+}
+.quick-status-copy { flex: 1; min-width: 0; }
+.quick-status h2 { font-size: 16px; overflow-wrap: anywhere; }
+#current-since { color: var(--muted); font-size: 11px; }
+.quick-status .button { flex: none; }
+.quick-status .current-time { font-size: clamp(14px, 4vw, 23px); }
+.quick-start .activity-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  border: 0;
+}
+.quick-start .activity-button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 64px;
+  padding: 7px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: #22241c;
+  text-align: center;
+}
+.quick-start .activity-button:hover { background: #2a2c22; }
+.quick-start .activity-button.is-active {
+  border-color: var(--accent);
+  background: #292e20;
+  box-shadow: none;
+}
+.quick-start .activity-button.is-active .activity-icon { color: var(--accent); }
+.quick-tools { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.quick-tools .text-button { min-height: 48px; padding-inline: 0; }
+.goal-card { margin: 0 0 13px; padding: 0; border-block: 1px solid var(--line); }
+.goal-line { display: flex; align-items: stretch; gap: 10px; }
+.goal-line .goal-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+}
+.goal-line .goal-entry.has-goal::after { content: none; }
+#day-goal-label { color: var(--text-soft); flex: none; font-size: 12px; }
+#day-goal-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.goal-more {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  padding: 0 2px;
+  font-size: 11px;
+}
+.goal-more .ui-icon { width: 13px; }
+.goal-more[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
+.period-goals { gap: 0; }
+#period-goals[hidden], #stop-button[hidden] { display: none; }
+.arc-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 6px;
+  border: 0;
+}
+.journal-score h2 {
+  font: 500 clamp(30px, 8vw, 42px)/1 "DM Mono", monospace;
+  letter-spacing: -.07em;
+  white-space: nowrap;
+}
+.journal-score small { font-size: 14px; letter-spacing: 0; }
+.journal-score-notes { display: grid; gap: 3px; color: var(--muted); text-align: right; font-size: 12px; }
+.journal-score-notes strong { color: var(--text-soft); font-weight: 500; }
+
+@media (max-width: 360px) {
+  .journal-date-button { gap: 5px; }
+  .journal-date-button #date-label { font-size: 24px; }
+  .goal-line { gap: 5px; }
+  .goal-line .goal-entry { gap: 5px; }
+}

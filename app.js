@@ -191,12 +191,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function renderGoals() {
     const today = state.goals[`day:${selectedDate}`] || '';
-    const goalContent = $('#goal-content');
-    $('#goal-heading').textContent = selectedDate === dayKey() ? '今日の目標' : 'この日の目標';
-    const button = goalContent.querySelector('[data-edit-goal]');
-    button.textContent = today || '目標を書く';
+    const label = selectedDate === dayKey() ? '今日の目標' : 'この日の目標';
+    const button = $('#day-goal-button');
+    $('#day-goal-label').textContent = label;
+    $('#day-goal-value').textContent = today || '一言書く';
     button.classList.toggle('has-goal', Boolean(today));
-    button.setAttribute('aria-label', today ? `目標を編集。現在の目標：${today}` : '目標を書く');
+    button.setAttribute('aria-label', today ? `${label}を編集。現在の目標：${today}` : `${label}を書く`);
     for (const [period, label] of [['week', '今週'], ['month', '今月']]) {
       const goal = state.goals[goalKey(period)] || '';
       $(`.period-goal[data-period="${period}"]`).setAttribute('aria-label', goal ? `${label}の目標: ${goal}。編集` : `${label}の目標を設定`);
@@ -209,18 +209,21 @@ document.addEventListener('DOMContentLoaded', () => {
     if (typeof picker.showPicker === 'function') {
       try { picker.showPicker(); return; } catch { /* fall through for browsers that reject showPicker */ }
     }
-    picker.focus({ preventScroll: true });
-    picker.click();
+    openModal('表示日を選ぶ', '', `<label class="field-label" for="display-date">日付</label>
+      <input class="text-input" id="display-date" type="date" name="date" value="${selectedDate}" required>`,
+    (data) => selectDate(data.get('date')));
   }
   function displayDate() {
     const date = new Date(`${selectedDate}T12:00:00`);
-    const weekday = date.toLocaleDateString('ja-JP', { weekday: 'short' });
+    const isToday = selectedDate === dayKey();
+    const weekday = date.toLocaleDateString('ja-JP', { weekday: 'long' });
     const dateLabel = `${date.getMonth() + 1}月${date.getDate()}日`;
-    $('#date-day').textContent = `・${weekday}`;
+    $('#date-day').textContent = weekday;
     $('#date-label').textContent = dateLabel;
-    $('#today-heading').textContent = selectedDate === dayKey() ? '今日の24時間' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
-    const groupDateLabel = selectedDate === dayKey() ? '今日の記録' : `${date.getMonth() + 1}月${date.getDate()}日の記録`;
-    $('#date-button').setAttribute('aria-label', `${selectedDate === dayKey() ? '今日' : `${dateLabel}（${weekday}）`}の日付を選択`);
+    const groupDateLabel = isToday ? '今日の記録' : `${dateLabel}の記録`;
+    $('#date-button').setAttribute('aria-label', `${dateLabel}（${weekday}）。表示日を変更`);
+    $('#quick-start').hidden = !isToday;
+    $('#go-to-today').hidden = isToday;
     $('#groups-date-label').textContent = groupDateLabel;
     $('#groups-date-button').setAttribute('aria-label', `${groupDateLabel}。共有記録の日付を選択`);
     $('#date-picker').value = selectedDate;
@@ -229,32 +232,53 @@ document.addEventListener('DOMContentLoaded', () => {
   function endCurrent(at = new Date()) {
     if (!state.current) return;
     const start = new Date(state.current.start).getTime();
-    const end = Math.max(start + 60000, at.getTime());
+    const end = Math.max(start + 1, at.getTime());
     const record = { id: state.current.id || crypto.randomUUID(), name: state.current.name, start: state.current.start, end: new Date(end).toISOString(), date: dayKey(new Date(start)), effective: state.current.effective, edited: false };
     state.records.push(record); syncRecord(record);
     state.current = null;
   }
-  function startActivity(name, isEffective = true) {
-    if (selectedDate !== dayKey()) { notify('過去の記録を表示中です。今日に戻してから始めてね'); return; }
-    endCurrent();
-    state.current = { id: crypto.randomUUID(), name, start: new Date().toISOString(), effective: isEffective };
-    save(); renderAll(); notify(`${name}を記録中`);
+  function startActivity(name, isEffective = true, activityId = null) {
+    if (!name) { notify('活動名を入力してください'); return false; }
+    if (selectedDate !== dayKey()) { notify('今日に戻してから活動を始めてください'); return false; }
+    const current = state.current;
+    if (current && current.name === name && current.effective === isEffective
+      && (current.activityId === undefined || current.activityId === activityId)) return;
+    const startedAt = new Date();
+    endCurrent(startedAt);
+    state.current = { id: crypto.randomUUID(), activityId, name, start: startedAt.toISOString(), effective: isEffective };
+    save();
+    renderAll();
+    if (activityId) focusActivityButton(activityId);
   }
   function updateActivityClock() {
     const current = state.current;
-    const card = $('#current-card');
-    card.classList.toggle('is-running', Boolean(current));
-    const status = current ? `${formatTime(current.start)} 開始` : '待機中';
-    if ($('#current-since').textContent !== status) $('#current-since').textContent = status;
-    $('#current-name').textContent = current?.name || '活動を選ぶ';
-    $('#stop-button').disabled = !current;
+    const heading = $('#activity-heading');
+    const since = $('#current-since');
+    const timer = $('#current-elapsed');
+    const label = current ? `${current.name}を記録中` : '活動を始める';
+    if (heading.textContent !== label) heading.textContent = label;
+    since.hidden = timer.hidden = $('#stop-button').hidden = !current;
     if (current) {
+      since.textContent = `${formatTime(current.start)} 開始`;
       const elapsed = Math.max(0, Math.floor((Date.now() - new Date(current.start).getTime()) / 1000));
-      $('#current-elapsed').textContent = `${String(Math.floor(elapsed / 3600)).padStart(2, '0')}:${String(Math.floor(elapsed % 3600 / 60)).padStart(2, '0')}`;
-    } else $('#current-elapsed').textContent = '';
+      timer.textContent = [Math.floor(elapsed / 3600), Math.floor(elapsed % 3600 / 60), elapsed % 60]
+        .map((part) => String(part).padStart(2, '0')).join(':');
+    }
+  }
+  function focusActivityButton(activityId) {
+    const button = $$('[data-start-activity]', $('#activity-grid'))
+      .find((item) => item.dataset.activityId === activityId) || $('#other-activity-button');
+    button.focus({ preventScroll: true });
   }
   function renderActivities() {
-    $('#activity-grid').innerHTML = state.activities.map((activity) => `<button class="activity-button ${state.current?.name === activity.name ? 'is-active' : ''}" data-start-activity="${escapeHtml(activity.name)}" data-effective="${activity.effective}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><span class="activity-sub">${activity.effective ? '有効な時間' : 'その他'}</span></button>`).join('');
+    const current = state.current;
+    const activeId = current?.activityId === undefined && current
+      ? state.activities.find((activity) => activity.name === current.name)?.id
+      : current?.activityId;
+    $('#activity-grid').innerHTML = state.activities.map((activity) => {
+      const active = activity.id === activeId;
+      return `<button class="activity-button ${active ? 'is-active' : ''}" type="button" data-start-activity="${escapeHtml(activity.name)}" data-activity-id="${escapeHtml(activity.id)}" data-effective="${activity.effective}" aria-pressed="${active}"><span class="activity-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong></button>`;
+    }).join('');
     $('#settings-activity-list').innerHTML = state.activities.map((activity) => `<div class="settings-activity-row"><span class="activity-mini-icon">${activityIcon(activity)}</span><strong>${escapeHtml(activity.name)}</strong><small>${activity.effective ? 'ARC対象' : 'その他'}</small><button class="activity-row-edit" aria-label="${escapeHtml(activity.name)}を編集" data-edit-activity="${activity.id}">編集</button><button class="activity-row-delete" aria-label="${escapeHtml(activity.name)}を削除" data-delete-activity="${activity.id}">削除</button></div>`).join('');
   }
   function recordsForDate() {
@@ -303,8 +327,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
     const arc = Math.floor(minutes / 5);
     $('#arc-score').textContent = String(arc);
-    $('#effective-time').innerHTML = `${Math.floor(minutes)}<span>分</span>`;
-    $('#block-count').innerHTML = `${records.length}<span>件</span>`;
+    const wholeMinutes = Math.floor(minutes);
+    const hours = Math.floor(wholeMinutes / 60);
+    $('#effective-time').textContent = hours ? `${hours}時間${wholeMinutes % 60}分` : `${wholeMinutes}分`;
     $('#arc-bonus-label').textContent = state.likes ? `5分で1 ARC・いいね +${state.likes}` : '5分で1 ARC';
   }
   function openActivityModal(activity = null) {
@@ -427,14 +452,34 @@ document.addEventListener('DOMContentLoaded', () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (button.dataset.screen === 'groups') refreshGroups(false);
   }));
-  $('#goal-content').addEventListener('click', (event) => {
-    if (event.target.closest('[data-edit-goal="day"]')) setGoal('day');
+  $('#day-goal-button').addEventListener('click', () => setGoal('day'));
+  $('#goal-more').addEventListener('click', (event) => {
+    const periods = $('#period-goals');
+    periods.hidden = !periods.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!periods.hidden));
   });
   $$('.period-goal').forEach((button) => button.addEventListener('click', () => setGoal(button.dataset.period)));
   $('#date-button').addEventListener('click', openDatePicker);
   $('#groups-date-button').addEventListener('click', openDatePicker);
-  $('#date-picker').addEventListener('change', (event) => { selectedDate = event.target.value || dayKey(); renderAll(); const group = state.groups.find((g) => g.id === state.selectedGroup); if (group) refreshGroupDay(group); });
-  $('#stop-button').addEventListener('click', () => { endCurrent(); save(); renderAll(); notify('活動を記録したよ'); });
+  function selectDate(date) {
+    selectedDate = date || dayKey();
+    renderAll();
+    const group = state.groups.find((g) => g.id === state.selectedGroup);
+    if (group) refreshGroupDay(group);
+  }
+  $('#date-picker').addEventListener('change', (event) => selectDate(event.target.value));
+  $('#go-to-today').addEventListener('click', () => {
+    selectDate(dayKey());
+    $('#date-button').focus({ preventScroll: true });
+  });
+  $('#stop-button').addEventListener('click', () => {
+    const activityId = state.current?.activityId;
+    endCurrent();
+    save();
+    renderAll();
+    focusActivityButton(activityId);
+    notify('活動を記録しました');
+  });
   $('#other-activity-button').addEventListener('click', () => openModal('別の行動', '今日だけの活動として記録します。', textField('活動名', 'name', '', '例：移動'), (data) => startActivity(data.get('name').trim(), false)));
   $('#add-activity-button').addEventListener('click', () => openActivityModal());
   $('#settings-add-activity').addEventListener('click', () => openActivityModal());
@@ -459,7 +504,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.addEventListener('click', (event) => {
     const start = event.target.closest('[data-start-activity]');
-    if (start) return startActivity(start.dataset.startActivity, start.dataset.effective === 'true');
+    if (start) return startActivity(start.dataset.startActivity, start.dataset.effective === 'true', start.dataset.activityId);
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
     const del = event.target.closest('[data-delete-activity]');
@@ -494,5 +539,6 @@ document.addEventListener('DOMContentLoaded', () => {
   if (accountReady()) {
     api('/v1/me').then((result) => { state.remoteUser = result.user; state.profile = result.user.display_name; $('#display-name').value = state.profile; save(); setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch(() => { sessionToken = ''; localStorage.removeItem(TOKEN_KEY); setConnection(false); });
   }
-  setInterval(() => { updateActivityClock(); if (selectedDate === dayKey()) renderTimeline(); }, 15000);
+  setInterval(() => { if (state.current) updateActivityClock(); }, 1000);
+  setInterval(() => { if (selectedDate === dayKey()) renderTimeline(); }, 15000);
 });
