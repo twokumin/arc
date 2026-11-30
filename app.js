@@ -614,6 +614,7 @@ document.addEventListener('DOMContentLoaded', () => {
         save();
         await syncActivityPresence();
         await uploadLocalData();
+        await disablePushDevice();
         try { await api('/v1/session', { method: 'DELETE' }); }
         catch (error) { if (error.code !== 'authentication_required') throw error; }
         clearDeviceState();

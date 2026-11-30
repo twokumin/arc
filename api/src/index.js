@@ -5,6 +5,8 @@ const INVITE_HOURS = 1;
 const PRESENCE_HOURS = 6;
 const MAX_GROUPS_PER_USER = 50;
 const MAX_MEMBERS_PER_GROUP = 100;
+const MAX_PUSH_SUBSCRIPTIONS = 2000;
+const MAX_GROUP_PUSH_RECIPIENTS = 50;
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 
 function json(data, status = 200, cors = {}) {
@@ -70,7 +72,7 @@ async function notifySharingGroups(env, user, message) {
     JOIN member_sharing source_share ON source_share.group_id = source_member.group_id AND source_share.user_id = source_member.user_id AND source_share.enabled = 1
     JOIN group_members target_member ON target_member.group_id = source_member.group_id AND target_member.user_id <> source_member.user_id
     JOIN push_subscriptions ps ON ps.user_id = target_member.user_id AND ps.activity_enabled = 1
-    WHERE source_member.user_id = ?`).bind(user.id).all();
+    WHERE source_member.user_id = ? LIMIT ${MAX_GROUP_PUSH_RECIPIENTS}`).bind(user.id).all();
   let sent = 0;
   for (const subscription of result.results) {
     try {
@@ -118,6 +120,10 @@ async function handle(request, env) {
     return json({ public_key: env.VAPID_PUBLIC_KEY }, 200, cors);
   }
   if (path === '/v1/notifications/register' && (method === 'POST' || method === 'DELETE')) {
+    if (method === 'POST') {
+      const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `push-register:${clientIp(request)}`, cors);
+      if (limited) return limited;
+    }
     const data = await body();
     const deviceToken = String(data?.device_token || '');
     if (!/^[A-Za-z0-9_-]{40,100}$/.test(deviceToken)) return json({ error: 'invalid_device_token' }, 400, cors);
@@ -144,6 +150,12 @@ async function handle(request, env) {
     catch { return json({ error: 'invalid_timezone' }, 400, cors); }
     const pushUser = await auth(request, env);
     if (activityEnabled && !pushUser) return json({ error: 'authentication_required' }, 401, cors);
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND device_hash <> ?').bind(endpoint, deviceHash).run();
+    const existing = await env.DB.prepare('SELECT 1 FROM push_subscriptions WHERE device_hash = ?').bind(deviceHash).first();
+    if (!existing) {
+      const count = await env.DB.prepare('SELECT COUNT(*) AS count FROM push_subscriptions').first();
+      if ((count?.count || 0) >= MAX_PUSH_SUBSCRIPTIONS) return json({ error: 'push_capacity_reached' }, 503, cors);
+    }
     await env.DB.prepare(`INSERT INTO push_subscriptions (device_hash, user_id, endpoint, p256dh, auth_secret, reminder_time, timezone, reminder_enabled, activity_enabled)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(device_hash) DO UPDATE SET user_id = excluded.user_id, endpoint = excluded.endpoint, p256dh = excluded.p256dh,
@@ -244,6 +256,10 @@ async function handle(request, env) {
     return json({ results }, 200, cors);
   }
   if (path === '/v1/activity-presence' && (method === 'PUT' || method === 'DELETE')) {
+    if (method === 'PUT') {
+      const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `activity-presence:${user.id}`, cors);
+      if (limited) return limited;
+    }
     const data = await body();
     const id = data?.id;
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
@@ -412,16 +428,25 @@ async function handle(request, env) {
   }
   if (groupId && path === `/v1/groups/${groupId}/day` && method === 'GET') {
     if (!(await member(env, groupId, user.id))) return json({ error: 'not_a_member' }, 403, cors);
-    const date = dateKey(url.searchParams.get('date')) || new Date().toISOString().slice(0, 10);
+    const rawDate = url.searchParams.get('date');
+    const date = rawDate ? dateKey(rawDate) : new Date().toISOString().slice(0, 10);
+    if (!date) return json({ error: 'invalid_date' }, 400, cors);
     const members = await env.DB.prepare(`SELECT u.id, u.display_name, COALESCE(s.enabled, 0) AS sharing_enabled
       FROM group_members m JOIN users u ON u.id = m.user_id LEFT JOIN member_sharing s ON s.group_id = m.group_id AND s.user_id = m.user_id
       WHERE m.group_id = ? ORDER BY m.joined_at`).bind(groupId).all();
-    const offset = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz_offset') || 0)));
+    const rawOffset = url.searchParams.get('tz_offset');
+    const offset = rawOffset === null || rawOffset === '' ? 0 : Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < -840 || offset > 840) return json({ error: 'invalid_timezone_offset' }, 400, cors);
     const localMidnight = new Date(`${date}T00:00:00.000Z`).getTime() + offset * 60000;
     const start = new Date(localMidnight).toISOString();
     const end = new Date(localMidnight + 86400000).toISOString();
-    const weekKey = cleanName(url.searchParams.get('week_key'), 10);
-    const monthKey = cleanName(url.searchParams.get('month_key'), 7);
+    const dateObj = new Date(`${date}T00:00:00.000Z`);
+    const isoThursday = new Date(dateObj);
+    isoThursday.setUTCDate(isoThursday.getUTCDate() + 4 - (isoThursday.getUTCDay() || 7));
+    const isoYear = isoThursday.getUTCFullYear();
+    const isoWeek = Math.ceil((((isoThursday - new Date(Date.UTC(isoYear, 0, 1))) / 86400000) + 1) / 7);
+    const weekKey = `${isoYear}-W${String(isoWeek).padStart(2, '0')}`;
+    const monthKey = date.slice(0, 7);
     const goals = await env.DB.prepare(`SELECT u.id AS user_id, u.display_name, g.period, g.text FROM group_members m
       JOIN users u ON u.id = m.user_id LEFT JOIN daily_goals g ON g.user_id = u.id AND (
         (g.period = 'day' AND g.period_key = ?) OR (g.period = 'week' AND g.period_key = ?) OR (g.period = 'month' AND g.period_key = ?))
@@ -476,7 +501,9 @@ async function handle(request, env) {
     const from = dateKey(url.searchParams.get('from'));
     const to = dateKey(url.searchParams.get('to'));
     if (!date && (!from || !to)) return json({ error: 'invalid_date' }, 400, cors);
-    const offset = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz_offset') || 0)));
+    const rawOffset = url.searchParams.get('tz_offset');
+    const offset = rawOffset === null || rawOffset === '' ? 0 : Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < -840 || offset > 840) return json({ error: 'invalid_timezone_offset' }, 400, cors);
     const firstDay = date || from;
     const lastDay = date || to;
     if ((new Date(`${lastDay}T00:00:00Z`) - new Date(`${firstDay}T00:00:00Z`)) > 366 * 86400000) return json({ error: 'range_too_large' }, 400, cors);
@@ -513,7 +540,9 @@ async function handle(request, env) {
     return json({ ok: true }, 201, cors);
   }
   if (path === '/v1/likes' && method === 'GET') {
-    const date = dateKey(url.searchParams.get('date')) || new Date().toISOString().slice(0, 10);
+    const rawDate = url.searchParams.get('date');
+    const date = rawDate ? dateKey(rawDate) : new Date().toISOString().slice(0, 10);
+    if (!date) return json({ error: 'invalid_date' }, 400, cors);
     const result = await env.DB.prepare(`SELECT COUNT(*) AS count FROM likes l JOIN group_members m ON m.group_id = l.group_id AND m.user_id = ?
       WHERE l.receiver_id = ? AND l.day = ?`).bind(user.id, user.id, date).first();
     return json({ count: Math.min(5, result?.count || 0) }, 200, cors);
@@ -538,7 +567,7 @@ export default {
       return;
     }
     const subscriptions = await env.DB.prepare(`SELECT device_hash, endpoint, p256dh, auth_secret, reminder_time, timezone, last_sent_local_date
-      FROM push_subscriptions WHERE reminder_enabled = 1`).all();
+      FROM push_subscriptions WHERE reminder_enabled = 1 LIMIT ${MAX_PUSH_SUBSCRIPTIONS}`).all();
     const now = new Date(controller.scheduledTime);
     for (const subscription of subscriptions.results) {
       try {
