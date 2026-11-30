@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://arc-api.fj6s7yntj6.workers.dev; manifest-src 'self'; worker-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'">
   <meta name="theme-color" content="#151613">
   <meta name="description" content="自分にとって有効な時間を記録し、仲間と24時間の過ごし方を共有するARC。">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=7">
+  <link rel="stylesheet" href="./styles.css?v=8">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -206,6 +207,7 @@
           <p class="settings-copy" id="account-help">グループ共有を使うにはアカウントが必要です。メール不要で、復旧コードを使って別端末へ移行できます。</p>
           <span class="recovery-status" id="account-status">未接続</span>
           <button class="button button-outline button-small" id="account-action">共有アカウントを作成 / 復旧</button>
+          <button class="button button-outline button-small" id="account-logout" type="button" hidden>この端末からログアウト</button>
         </section>
         <p class="settings-footer">ARC <span>·</span> Make your 24 hours count</p>
       </section>
@@ -234,6 +236,6 @@
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./api-config.js?v=2" defer></script>
-  <script src="./app.js?v=8" defer></script>
+  <script src="./app.js?v=9" defer></script>
 </body>
 </html>
