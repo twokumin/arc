@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101419">
+  <meta name="theme-color" content="#151613">
   <meta name="description" content="自分にとって有効な時間を記録し、仲間と24時間の過ごし方を共有するARC。">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=5">
+  <link rel="stylesheet" href="./styles.css?v=6">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -36,51 +36,15 @@
           </button>
         </div>
 
-        <section class="current-card" id="current-card" aria-live="polite">
-          <div class="current-topline">
-            <span class="live-label"><i></i>NOW</span>
-            <span class="current-since" id="current-since">記録中の活動はありません</span>
-          </div>
+        <section class="current-card" id="current-card" aria-labelledby="current-name">
           <div class="current-content">
             <div>
-              <p class="current-kicker">いまやっていること</p>
-              <h2 id="current-name">次の一歩を始めよう</h2>
-              <p class="current-detail" id="current-detail">活動ボタンを押すと、開始時刻から記録します。</p>
+              <p class="current-kicker" id="current-since" aria-live="polite">待機中</p>
+              <h2 id="current-name">活動を選ぶ</h2>
             </div>
-            <div class="current-time" id="current-elapsed">--:--</div>
+            <div class="current-time" id="current-elapsed" aria-label="経過時間"></div>
           </div>
-          <div class="current-actions">
-            <button class="button button-quiet" id="stop-button" disabled>停止</button>
-            <span class="switch-hint">別の活動を選ぶと、記録を終了して切り替わります</span>
-          </div>
-        </section>
-
-        <section class="goal-card" aria-labelledby="goal-heading">
-          <div class="goal-heading-row">
-            <div>
-              <h2 id="goal-heading">今日の目標</h2>
-            </div>
-            <button class="icon-button" id="goal-edit-button" aria-label="今日の目標を編集" aria-controls="goal-content">
-              <svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
-            </button>
-          </div>
-          <div id="goal-content" class="goal-content">
-            <span class="goal-empty-mark" aria-hidden="true"><svg class="ui-icon" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
-            <p>今日の目標を一言で決める</p>
-            <button class="text-button" type="button" data-edit-goal="day">目標を入力</button>
-          </div>
-          <div class="goal-nudge" id="goal-nudge">
-            <span class="nudge-dot"></span>
-            今日の行動の目安です。目標はグループメンバーにも共有されます。
-          </div>
-          <div class="period-goals">
-          <button class="period-goal" data-period="week" aria-label="今週の目標を設定">
-              <span>今週</span><strong id="week-goal-short">目標を設定</strong><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-            </button>
-            <button class="period-goal" data-period="month" aria-label="今月の目標を設定">
-              <span>今月</span><strong id="month-goal-short">目標を設定</strong><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-            </button>
-          </div>
+          <button class="button button-quiet" id="stop-button" disabled>停止</button>
         </section>
 
         <section class="activity-section" aria-labelledby="activity-heading">
@@ -96,6 +60,25 @@
           </button>
         </section>
 
+        <section class="goal-card" aria-labelledby="goal-heading">
+          <div class="goal-heading-row">
+            <div>
+              <h2 id="goal-heading">今日の目標</h2>
+            </div>
+          </div>
+          <div id="goal-content" class="goal-content">
+            <button class="goal-entry" type="button" data-edit-goal="day">目標を書く</button>
+          </div>
+          <div class="period-goals">
+            <button class="period-goal" data-period="week" aria-label="今週の目標を設定">
+              <span>今週</span><strong id="week-goal-short">目標を設定</strong><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button class="period-goal" data-period="month" aria-label="今月の目標を設定">
+              <span>今月</span><strong id="month-goal-short">目標を設定</strong><svg class="ui-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+        </section>
+
         <section class="arc-summary" aria-labelledby="arc-label arc-title">
           <div class="arc-score-panel">
             <div class="arc-score-heading">
@@ -103,20 +86,18 @@
                 <p class="eyebrow" id="arc-label">今日のARC</p>
                 <h2 id="arc-title"><span id="arc-score">0</span><small> ARC</small></h2>
               </div>
-              <span class="arc-orbit" aria-hidden="true"><i></i></span>
             </div>
             <div class="arc-score-foot">
-              <span id="arc-base-label">有効な活動 0分</span>
-              <span id="arc-bonus-label">いいね +0 ARC</span>
+              <span id="arc-bonus-label">5分で1 ARC</span>
             </div>
           </div>
           <div class="arc-side-stats">
             <div class="mini-stat">
-              <span class="mini-stat-label">有効時間<br>5分=1 ARC</span>
+              <span class="mini-stat-label">ARC対象の時間</span>
               <strong id="effective-time">0<span>分</span></strong>
             </div>
             <div class="mini-stat">
-              <span class="mini-stat-label">記録ブロック</span>
+              <span class="mini-stat-label">記録</span>
               <strong id="block-count">0<span>件</span></strong>
             </div>
           </div>
@@ -134,19 +115,12 @@
             <span><i class="legend-other"></i>その他</span>
             <span><i class="legend-current"></i>進行中</span>
           </div>
-          <div class="timeline-wrap" id="timeline-wrap">
-            <div class="timeline-hours" id="timeline-hours"></div>
-            <div class="timeline-track" id="timeline-track">
-              <div class="timeline-now-line" id="timeline-now-line"><span>NOW</span></div>
-              <div class="timeline-blocks" id="timeline-blocks"></div>
-            </div>
+          <div class="day-strip" aria-hidden="true">
+            <div class="day-scale"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+            <div class="day-track" id="day-track"></div>
           </div>
-          <div class="timeline-empty" id="timeline-empty">
-            <span class="empty-orbit" aria-hidden="true"></span>
-            <p>まだ記録がありません</p>
-            <span>活動ボタンで今から記録。押し忘れた時間は「記録を追加」から入力できます。</span>
-          </div>
-          <p class="timeline-note">確定した記録ブロックをタップして修正。進行中は「停止」で確定します。未記録時間は空白です。</p>
+          <p class="timeline-empty" id="timeline-empty">この日の記録はありません。</p>
+          <ol class="log-list" id="timeline-blocks" aria-label="時刻順の活動記録"></ol>
         </section>
 
         <section class="daily-likes-card" id="daily-likes-card">
@@ -171,7 +145,6 @@
         <div class="group-switcher" id="group-switcher"></div>
         <div class="group-content" id="group-content"></div>
         <div class="group-empty-card" id="group-empty-card">
-          <div class="group-empty-art"><span></span><span></span><span></span></div>
           <h2>仲間と24時間を共有する</h2>
           <p>グループを作成するか、ホストから受け取った招待コードを入力して参加します。</p>
           <div class="empty-actions">
@@ -279,6 +252,6 @@
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="./api-config.js?v=1" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </body>
 </html>
