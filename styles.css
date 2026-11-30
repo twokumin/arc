@@ -743,3 +743,85 @@ h2 { letter-spacing: -.035em; }
   .activity-name { font-size: 12px; }
   .timeline-section { margin-inline: -16px; padding-inline: 14px; }
 }
+
+/* The daily log: plain ink, ruled rows, and a single full-day scale. */
+:root {
+  --bg: #151613;
+  --text: #f3f0e7;
+  --text-soft: #d3cec1;
+  --muted: #ada89b;
+  --line: #35362e;
+  --line-strong: #545449;
+  --accent: #dce49f;
+  --accent-blue: #a5cee0;
+}
+body { background: var(--bg); font-family: "Noto Sans JP", sans-serif; }
+.app-frame { max-width: 720px; }
+.topbar { background: var(--bg); backdrop-filter: none; border-color: var(--line); }
+.brand-name { letter-spacing: .12em; }
+.connection-pill { border: 0; padding: 0; color: var(--muted); }
+.connection-pill i { display: none; }
+.connection-pill span { display: inline; }
+.avatar-button, .settings-avatar { background: transparent; border-color: var(--line-strong); }
+.date-chip { background: transparent; border-radius: 4px; }
+.date-chip-day { color: var(--muted); }
+.group-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.current-card, .current-card.is-running {
+  display: flex; align-items: center; gap: 12px; padding: 12px 0;
+  border: 0; border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line); background: transparent;
+}
+.current-content { flex: 1; align-items: center; padding: 0; min-width: 0; }
+.current-content h2 { font-size: clamp(18px, 4vw, 23px); overflow-wrap: anywhere; }
+.current-kicker { color: var(--muted); margin-bottom: 3px; }
+.current-time { color: var(--accent); font-size: clamp(16px, 4vw, 24px); }
+.current-card:not(.is-running) #stop-button { display: none; }
+.activity-section { margin: 12px 0 28px; }
+.activity-section .section-heading-row { margin-bottom: 0; align-items: center; }
+.activity-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); }
+.activity-button { display: grid; grid-template-columns: 22px minmax(0,1fr); align-content: center; align-items: center; gap: 3px 8px; min-height: 68px; }
+.activity-button strong { font-size: 13px; overflow-wrap: anywhere; }
+.activity-icon { width: 22px; height: 22px; background: transparent; color: var(--text-soft); }
+.activity-sub { grid-column: 2; }
+.activity-button.is-active { background: #2b2f21; box-shadow: inset 0 -2px var(--accent); }
+.add-activity-button { justify-content: flex-start; border: 0; border-radius: 0; margin: 0; width: auto; padding-inline: 8px; }
+.goal-card { margin: 0 0 22px; padding: 0 0 10px; }
+.goal-content { min-height: 0; padding: 0; }
+.goal-entry { width: 100%; min-height: 52px; border: 0; padding: 8px 0; background: transparent; text-align: left; color: var(--accent); overflow-wrap: anywhere; }
+.goal-entry.has-goal { color: var(--text); }
+.period-goal span, .period-goal strong { font-size: 12px; }
+.arc-summary { margin: 0; }
+.arc-score-heading h2 { color: var(--text); font-variant-numeric: tabular-nums; }
+.arc-score-heading h2 small { color: var(--text-soft); }
+.arc-score-foot { border: 0; padding: 0; }
+.timeline-section { margin: 0 0 22px; padding: 12px 0 0; border: 0; background: transparent; }
+.timeline-title-row { margin-bottom: 8px; }
+.timeline-title-row h2 { font-size: clamp(16px, 4.4vw, 22px); }
+#add-log-button { flex: 0 0 auto; }
+.timeline-legend { margin: 0 0 14px; flex-wrap: wrap; }
+.day-scale { display: flex; justify-content: space-between; color: var(--muted); font: 11px "DM Mono", monospace; margin-bottom: 6px; }
+.day-track { position: relative; height: 15px; background: #282923; border: 1px solid var(--line-strong); }
+.day-track::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(to right, transparent 0 calc(25% - 1px), var(--line-strong) calc(25% - 1px) 25%); }
+.day-band, .day-now { position: absolute; top: 0; bottom: 0; }
+.day-band { min-width: 1px; background: #8594a2; }
+.day-band.is-effective { background: var(--accent); }
+.day-band.is-live, .day-now { background: var(--accent-blue); }
+.day-now { width: 2px; z-index: 1; top: -3px; bottom: -3px; }
+.log-list { margin: 14px 0 0; padding: 0; list-style: none; }
+.log-list > li { border-bottom: 1px solid var(--line); }
+.log-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 2px 10px; width: 100%; min-height: 56px; text-align: left; border: 0; padding: 8px 2px; background: transparent; }
+.log-row strong { grid-column: 1; overflow-wrap: anywhere; }
+.log-time { grid-column: 1; color: var(--muted); font: 12px "DM Mono", monospace; }
+.log-row small { grid-column: 1; color: var(--muted); }
+.log-edit { grid-column: 2; grid-row: 1 / span 2; color: var(--text-soft); font-size: 12px; }
+.log-row.is-live .log-time { color: var(--accent-blue); }
+button.log-row:hover { background: #21221b; }
+.timeline-empty { margin: 16px 0; text-align: left; color: var(--muted); }
+.bottom-nav { width: min(100%, 720px); background: var(--bg); backdrop-filter: none; }
+.nav-item { color: var(--muted); font-size: 12px; }
+.button { border-radius: 4px; }
+.current-card:not(.is-running) { display: none; }
+.group-empty-card { padding: 18px 0; text-align: left; border: 0; border-block: 1px solid var(--line); border-radius: 0; background: transparent; }
+.group-empty-card > p:not(.eyebrow) { margin-inline: 0; }
+.group-empty-card .empty-actions { justify-content: flex-start; }
+.goal-entry.has-goal::after { content: " →"; color: var(--muted); }
