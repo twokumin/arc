@@ -960,17 +960,20 @@ document.addEventListener('DOMContentLoaded', () => {
       const seconds = records.reduce((sum, r) => sum + (r.effective ? Math.max(0, (new Date(r.ends_at || r.end) - new Date(r.starts_at || r.start)) / 1000) : 0), 0);
       const arc = Math.floor(seconds / 300);
       const goalItems = goals.filter((g) => g.user_id === m.id && g.text).map((g) => `<small>${{ day: '今日', week: '今週', month: '今月' }[g.period]}：${escapeHtml(g.text)}</small>`).join('');
-      const timeline = shared || own ? `<div class="member-timeline-preview">${records.map((r) => {
-        const start = new Date(r.starts_at || r.start).getHours() * 60 + new Date(r.starts_at || r.start).getMinutes();
-        const end = new Date(r.ends_at || r.end).getHours() * 60 + new Date(r.ends_at || r.end).getMinutes();
-        const left = Math.max(0, start / 1440 * 100); const width = Math.max(1, (end - start) / 1440 * 100);
-        return `<span style="margin-left:${left}%;width:${width}%" title="${escapeHtml(r.activity_name || r.name)}"></span>`;
+      const timeline = shared || own ? `<div class="member-timeline-preview" role="img" aria-label="${selectedDate === dayKey() ? '今日' : 'この日'}の活動時間">${records.map((r) => {
+        const dayStart = new Date(`${selectedDate}T00:00:00`);
+        const start = Math.max(new Date(r.starts_at || r.start).getTime(), dayStart.getTime());
+        const end = Math.min(new Date(r.ends_at || r.end).getTime(), dayStart.getTime() + 86400000);
+        if (end <= start) return '';
+        const left = (start - dayStart.getTime()) / 864000;
+        const width = Math.max(0.5, (end - start) / 864000);
+        return `<span style="left:${left}%;width:${width}%" title="${escapeHtml(r.activity_name || r.name)}"></span>`;
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
       const like = !own && shared && selectedDate === dayKey() ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
       return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
-    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div>${group.is_host ? `<div class="group-banner-actions"><button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button></div>` : ''}</div>
+    content.innerHTML = `<div class="group-banner"><div><h2>${escapeHtml(group.name)}</h2><p>${group.is_host ? 'あなたがホスト' : '参加メンバー'} · ${members.length}人</p></div><div class="group-banner-actions"><button class="button button-outline button-small" data-join-group>招待コード入力</button>${group.is_host ? `<button class="button button-outline button-small" data-group-rename="${escapeHtml(group.id)}">名前変更</button><button class="button button-outline button-small" data-group-invite="${escapeHtml(group.id)}">メンバーを招待</button>` : ''}</div></div>
       <section class="group-section"><div class="group-section-heading"><h3>メンバーの24時間</h3><button class="button button-outline button-small" data-refresh-group="${escapeHtml(group.id)}">更新</button></div>${memberCards || '<p class="empty-event">メンバーはいません。</p>'}${members.some((m) => m.id !== selfId && m.sharing_enabled) ? '' : '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>'}</section>
       <section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
       <div class="group-join-row">${group.is_host ? `<button class="button button-outline button-small" data-group-delete="${escapeHtml(group.id)}">グループを削除</button>` : `<button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}">グループを退出</button>`}</div>
@@ -1368,6 +1371,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (selectGroup) { state.selectedGroup = selectGroup.dataset.selectGroup; groupDay = null; renderGroups(); const group = state.groups.find((g) => g.id === state.selectedGroup); refreshGroupDay(group); return; }
     const invite = event.target.closest('[data-group-invite]');
     if (invite) return createInvite(invite.dataset.groupInvite);
+    if (event.target.closest('[data-join-group]')) return joinGroup();
     const rename = event.target.closest('[data-group-rename]');
     if (rename) return renameGroup(rename.dataset.groupRename);
     const refresh = event.target.closest('[data-refresh-group]');
