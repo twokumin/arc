@@ -1,12 +1,10 @@
+import { sendWebPush } from './web-push.js';
+
 const SESSION_DAYS = 90;
 const INVITE_HOURS = 1;
 const MAX_GROUPS_PER_USER = 50;
 const MAX_MEMBERS_PER_GROUP = 100;
-const jsonHeaders = {
-  'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
-  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
-  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
-};
+const jsonHeaders = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 
 function json(data, status = 200, cors = {}) {
   return new Response(JSON.stringify(data), { status, headers: { ...jsonHeaders, ...cors } });
@@ -26,15 +24,7 @@ function safeDate(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
-function dateKey(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return null;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : null;
-}
-function timezoneOffset(value) {
-  const offset = Number(value ?? 0);
-  return Number.isInteger(offset) && Math.abs(offset) <= 840 ? offset : null;
-}
+function dateKey(value) { return /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value : null; }
 async function rateLimit(env, bindingName, key, cors) {
   const limiter = env[bindingName];
   if (!limiter || typeof limiter.limit !== 'function') return json({ error: 'rate_limit_unavailable' }, 503, cors);
@@ -42,6 +32,14 @@ async function rateLimit(env, bindingName, key, cors) {
   return success ? null : json({ error: 'rate_limited' }, 429, { ...cors, 'retry-after': '60' });
 }
 function clientIp(request) { return request.headers.get('cf-connecting-ip') || 'unknown'; }
+function validPushEndpoint(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    const allowedHosts = ['push.apple.com', 'push.services.mozilla.com', 'fcm.googleapis.com'];
+    return url.protocol === 'https:' && allowedHosts.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  } catch { return false; }
+}
 
 async function auth(request, env) {
   const raw = request.headers.get('authorization') || '';
@@ -54,6 +52,29 @@ async function auth(request, env) {
 }
 async function member(env, groupId, userId) {
   return env.DB.prepare('SELECT group_id FROM group_members WHERE group_id = ? AND user_id = ?').bind(groupId, userId).first();
+}
+async function notifySharingGroups(env, user, message) {
+  const result = await env.DB.prepare(`SELECT DISTINCT ps.device_hash, ps.endpoint, ps.p256dh, ps.auth_secret
+    FROM group_members source_member
+    JOIN member_sharing source_share ON source_share.group_id = source_member.group_id AND source_share.user_id = source_member.user_id AND source_share.enabled = 1
+    JOIN group_members target_member ON target_member.group_id = source_member.group_id AND target_member.user_id <> source_member.user_id
+    JOIN push_subscriptions ps ON ps.user_id = target_member.user_id AND ps.activity_enabled = 1
+    WHERE source_member.user_id = ?`).bind(user.id).all();
+  let sent = 0;
+  for (const subscription of result.results) {
+    try {
+      const response = await sendWebPush(subscription, JSON.stringify({
+        title: message.title,
+        body: message.body,
+        url: 'https://twokumin.github.io/arc/',
+      }), env);
+      if (response.status === 404 || response.status === 410) {
+        await env.DB.prepare('DELETE FROM push_subscriptions WHERE device_hash = ?').bind(subscription.device_hash).run();
+      } else if (response.ok) sent += 1;
+      else console.warn('ARC group notification delivery failed', response.status);
+    } catch (error) { console.warn('ARC group notification failed', error); }
+  }
+  return sent;
 }
 function pathId(path, prefix) {
   const parts = path.split('/').filter(Boolean);
@@ -79,6 +100,50 @@ async function handle(request, env) {
   const body = async () => {
     try { return await request.json(); } catch { return null; }
   };
+
+  if (path === '/v1/notifications/public-key' && method === 'GET') {
+    if (!env.VAPID_PUBLIC_KEY) return json({ error: 'push_not_configured' }, 503, cors);
+    return json({ public_key: env.VAPID_PUBLIC_KEY }, 200, cors);
+  }
+  if (path === '/v1/notifications/register' && (method === 'POST' || method === 'DELETE')) {
+    const data = await body();
+    const deviceToken = String(data?.device_token || '');
+    if (!/^[A-Za-z0-9_-]{40,100}$/.test(deviceToken)) return json({ error: 'invalid_device_token' }, 400, cors);
+    const deviceHash = await digest(deviceToken);
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM push_subscriptions WHERE device_hash = ?').bind(deviceHash).run();
+      return json({ ok: true }, 200, cors);
+    }
+    const subscription = data?.subscription;
+    const endpoint = String(subscription?.endpoint || '');
+    const p256dh = String(subscription?.keys?.p256dh || '');
+    const authSecret = String(subscription?.keys?.auth || '');
+    const reminderTime = String(data?.reminder_time || '');
+    const timezone = String(data?.timezone || '');
+    const reminderEnabled = data?.reminder_enabled === false ? 0 : 1;
+    const activityEnabled = data?.activity_enabled === true ? 1 : 0;
+    if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return json({ error: 'push_not_configured' }, 503, cors);
+    if (!validPushEndpoint(endpoint) || endpoint.length > 2048 || !/^[A-Za-z0-9_-]{80,100}$/.test(p256dh) || !/^[A-Za-z0-9_-]{20,30}$/.test(authSecret)) {
+      return json({ error: 'invalid_subscription' }, 400, cors);
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(reminderTime)) return json({ error: 'invalid_reminder_time' }, 400, cors);
+    if (timezone.length > 80) return json({ error: 'invalid_timezone' }, 400, cors);
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }).format(new Date()); }
+    catch { return json({ error: 'invalid_timezone' }, 400, cors); }
+    const pushUser = await auth(request, env);
+    if (activityEnabled && !pushUser) return json({ error: 'authentication_required' }, 401, cors);
+    await env.DB.prepare(`INSERT INTO push_subscriptions (device_hash, user_id, endpoint, p256dh, auth_secret, reminder_time, timezone, reminder_enabled, activity_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(device_hash) DO UPDATE SET user_id = excluded.user_id, endpoint = excluded.endpoint, p256dh = excluded.p256dh,
+        auth_secret = excluded.auth_secret, reminder_enabled = excluded.reminder_enabled, activity_enabled = excluded.activity_enabled,
+        last_sent_local_date = CASE WHEN push_subscriptions.reminder_time = excluded.reminder_time AND push_subscriptions.timezone = excluded.timezone
+          AND push_subscriptions.reminder_enabled = excluded.reminder_enabled
+          THEN push_subscriptions.last_sent_local_date ELSE NULL END,
+        reminder_time = excluded.reminder_time, timezone = excluded.timezone,
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`)
+      .bind(deviceHash, pushUser?.id || null, endpoint, p256dh, authSecret, reminderTime, timezone, reminderEnabled, activityEnabled).run();
+    return json({ ok: true }, 200, cors);
+  }
 
   if (path === '/v1/accounts' && method === 'POST') {
     const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `ip:${clientIp(request)}`, cors);
@@ -134,6 +199,32 @@ async function handle(request, env) {
     await env.DB.prepare('UPDATE users SET display_name = ? WHERE id = ?').bind(displayName, user.id).run();
     return json({ user: { id: user.id, display_name: displayName } }, 200, cors);
   }
+  if (path === '/v1/activity-starts' && method === 'POST') {
+    const data = await body();
+    const activity = cleanName(data?.activity, 80);
+    if (!activity) return json({ error: 'activity_required' }, 400, cors);
+    const sent = await notifySharingGroups(env, user, {
+      title: `${user.display_name}が活動を開始`,
+      body: `${user.display_name}が「${activity}」を始めました。`,
+    });
+    return json({ ok: true, notified_devices: sent }, 200, cors);
+  }
+  if (path === '/v1/arc-milestones' && method === 'POST') {
+    const data = await body();
+    const day = dateKey(data?.day);
+    const arc = Math.floor(Number(data?.arc));
+    const milestone = Math.floor(arc / 10) * 10;
+    if (!day || !Number.isFinite(arc) || milestone < 10 || arc > 100000) return json({ error: 'invalid_milestone' }, 400, cors);
+    const updated = await env.DB.prepare(`INSERT INTO arc_milestones (user_id, day, milestone) VALUES (?, ?, ?)
+      ON CONFLICT(user_id, day) DO UPDATE SET milestone = excluded.milestone, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE excluded.milestone > arc_milestones.milestone`).bind(user.id, day, milestone).run();
+    if (!updated.meta.changes) return json({ ok: true, notified_devices: 0 }, 200, cors);
+    const sent = await notifySharingGroups(env, user, {
+      title: `${user.display_name}のARC`,
+      body: `${milestone} ARCに到達しました。`,
+    });
+    return json({ ok: true, milestone, notified_devices: sent }, 200, cors);
+  }
   if (path === '/v1/groups' && method === 'GET') {
     const result = await env.DB.prepare(`SELECT g.id, g.name, g.host_user_id, g.created_at,
         COALESCE(own_sharing.enabled, 0) AS sharing_enabled,
@@ -156,18 +247,15 @@ async function handle(request, env) {
         };
         groups.set(row.id, group);
       }
-      group.members.push({
-        id: row.member_id, display_name: row.member_display_name,
-        sharing_enabled: Boolean(row.member_sharing_enabled),
-      });
+      group.members.push({ id: row.member_id, display_name: row.member_display_name, sharing_enabled: Boolean(row.member_sharing_enabled) });
     }
     return json({ groups: [...groups.values()] }, 200, cors);
   }
   if (path === '/v1/groups' && method === 'POST') {
     const limited = await rateLimit(env, 'GROUP_CREATE_LIMITER', `user:${user.id}`, cors);
     if (limited) return limited;
-    const groups = await env.DB.prepare('SELECT COUNT(*) AS count FROM group_members WHERE user_id = ?').bind(user.id).first();
-    if ((groups?.count || 0) >= MAX_GROUPS_PER_USER) return json({ error: 'group_limit_reached' }, 409, cors);
+    const count = await env.DB.prepare('SELECT COUNT(*) AS count FROM group_members WHERE user_id = ?').bind(user.id).first();
+    if ((count?.count || 0) >= MAX_GROUPS_PER_USER) return json({ error: 'group_limit_reached' }, 409, cors);
     const data = await body(); const name = cleanName(data?.name, 48);
     if (!name) return json({ error: 'group_name_required' }, 400, cors);
     const id = uuid();
@@ -182,7 +270,7 @@ async function handle(request, env) {
   if (groupId && path === `/v1/groups/${groupId}/invites` && method === 'POST') {
     const group = await env.DB.prepare('SELECT id FROM groups WHERE id = ? AND host_user_id = ?').bind(groupId, user.id).first();
     if (!group) return json({ error: 'host_only' }, 403, cors);
-    const code = randomCode(12).toUpperCase();
+    const code = randomCode(9).toUpperCase();
     const expiresAt = new Date(Date.now() + INVITE_HOURS * 3600000).toISOString();
     await env.DB.prepare('INSERT INTO invites (code_hash, group_id, created_by, expires_at) VALUES (?, ?, ?, ?)').bind(await digest(code), groupId, user.id, expiresAt).run();
     return json({ code, expires_at: expiresAt, uses: 1 }, 201, cors);
@@ -217,8 +305,7 @@ async function handle(request, env) {
     const members = await env.DB.prepare(`SELECT u.id, u.display_name, COALESCE(s.enabled, 0) AS sharing_enabled
       FROM group_members m JOIN users u ON u.id = m.user_id LEFT JOIN member_sharing s ON s.group_id = m.group_id AND s.user_id = m.user_id
       WHERE m.group_id = ? ORDER BY m.joined_at`).bind(groupId).all();
-    const offset = timezoneOffset(url.searchParams.get('tz_offset'));
-    if (offset === null) return json({ error: 'invalid_timezone_offset' }, 400, cors);
+    const offset = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz_offset') || 0)));
     const localMidnight = new Date(`${date}T00:00:00.000Z`).getTime() + offset * 60000;
     const start = new Date(localMidnight).toISOString();
     const end = new Date(localMidnight + 86400000).toISOString();
@@ -263,8 +350,7 @@ async function handle(request, env) {
     const periodKey = cleanName(data?.period_key, 10); const text = cleanName(data?.text, 120);
     if (!period || !periodKey || !text) return json({ error: 'invalid_goal' }, 400, cors);
     await env.DB.prepare(`INSERT INTO daily_goals (user_id, period, period_key, text) VALUES (?, ?, ?, ?)
-      ON CONFLICT(user_id, period, period_key) DO UPDATE SET text = excluded.text, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      WHERE daily_goals.text IS NOT excluded.text`).bind(user.id, period, periodKey, text).run();
+      ON CONFLICT(user_id, period, period_key) DO UPDATE SET text = excluded.text, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(user.id, period, periodKey, text).run();
     return json({ ok: true }, 200, cors);
   }
   if (path === '/v1/goals' && method === 'GET') {
@@ -279,8 +365,7 @@ async function handle(request, env) {
     const from = dateKey(url.searchParams.get('from'));
     const to = dateKey(url.searchParams.get('to'));
     if (!date && (!from || !to)) return json({ error: 'invalid_date' }, 400, cors);
-    const offset = timezoneOffset(url.searchParams.get('tz_offset'));
-    if (offset === null) return json({ error: 'invalid_timezone_offset' }, 400, cors);
+    const offset = Math.max(-840, Math.min(840, Number(url.searchParams.get('tz_offset') || 0)));
     const firstDay = date || from;
     const lastDay = date || to;
     if ((new Date(`${lastDay}T00:00:00Z`) - new Date(`${firstDay}T00:00:00Z`)) > 366 * 86400000) return json({ error: 'range_too_large' }, 400, cors);
@@ -296,7 +381,7 @@ async function handle(request, env) {
     const id = cleanName(data?.id, 64) || uuid();
     await env.DB.prepare(`INSERT INTO timeline_records (id, user_id, activity_name, starts_at, ends_at, effective, edited)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET activity_name=excluded.activity_name, starts_at=excluded.starts_at,
-      ends_at=excluded.ends_at, effective=excluded.effective, edited=excluded.edited, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      ends_at=excluded.ends_at, effective=excluded.effective, edited=1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE timeline_records.user_id = ? AND (timeline_records.activity_name IS NOT excluded.activity_name
         OR timeline_records.starts_at IS NOT excluded.starts_at OR timeline_records.ends_at IS NOT excluded.ends_at
         OR timeline_records.effective IS NOT excluded.effective OR timeline_records.edited IS NOT excluded.edited)`)
@@ -329,8 +414,44 @@ export default {
     catch (error) {
       console.error('ARC API failure', error);
       const origin = request.headers.get('origin') || '';
-      const cors = origin === env.ALLOWED_ORIGIN ? { 'access-control-allow-origin': origin, 'vary': 'Origin' } : {};
+      const allowed = env.ALLOWED_ORIGIN || 'https://twokumin.github.io';
+      const cors = origin === allowed ? { 'access-control-allow-origin': allowed, 'vary': 'Origin' } : {};
       return json({ error: 'internal_error' }, 500, cors);
+    }
+  },
+  async scheduled(controller, env) {
+    if (!env.DB || !env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
+      console.warn('ARC reminders skipped: D1 or VAPID keys are not configured');
+      return;
+    }
+    const subscriptions = await env.DB.prepare(`SELECT device_hash, endpoint, p256dh, auth_secret, reminder_time, timezone, last_sent_local_date
+      FROM push_subscriptions WHERE reminder_enabled = 1`).all();
+    const now = new Date(controller.scheduledTime);
+    for (const subscription of subscriptions.results) {
+      try {
+        const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+          timeZone: subscription.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        }).formatToParts(now).map(({ type, value }) => [type, value]));
+        const localDate = `${parts.year}-${parts.month}-${parts.day}`;
+        if (`${parts.hour}:${parts.minute}` !== subscription.reminder_time || subscription.last_sent_local_date === localDate) continue;
+        const claimed = await env.DB.prepare(`UPDATE push_subscriptions SET last_sent_local_date = ?
+          WHERE device_hash = ? AND (last_sent_local_date IS NULL OR last_sent_local_date <> ?)`)
+          .bind(localDate, subscription.device_hash, localDate).run();
+        if (!claimed.meta.changes) continue;
+        const response = await sendWebPush(subscription, JSON.stringify({
+          title: '今日の目標を決めよう',
+          body: '今日の目標を一言で決めて、ARCを始めよう。',
+          url: 'https://twokumin.github.io/arc/',
+        }), env);
+        if (response.status === 404 || response.status === 410) {
+          await env.DB.prepare('DELETE FROM push_subscriptions WHERE device_hash = ?').bind(subscription.device_hash).run();
+        } else if (!response.ok) {
+          console.warn('ARC reminder delivery failed', response.status);
+        }
+      } catch (error) {
+        console.error('ARC reminder failed', error);
+      }
     }
   },
 };

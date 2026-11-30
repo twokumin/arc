@@ -3,12 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://arc-api.fj6s7yntj6.workers.dev; manifest-src 'self'; worker-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://arc-api.fj6s7yntj6.workers.dev; manifest-src 'self'; worker-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'">
   <meta name="theme-color" content="#151613">
   <meta name="description" content="自分にとって有効な時間を記録し、仲間と24時間の過ごし方を共有するARC。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="ARC">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./assets/arc-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=9">
+  <link rel="stylesheet" href="./styles.css?v=8">
   <title>ARC — Make your 24 hours count</title>
 </head>
 <body>
@@ -175,16 +178,29 @@
               <h2>朝の目標通知</h2>
             </div>
             <label class="switch">
-              <input type="checkbox" id="notifications-enabled">
+              <input type="checkbox" id="notifications-enabled" aria-label="朝の目標通知をオンまたはオフ">
               <span class="switch-track"></span>
             </label>
           </div>
-          <p class="settings-copy">今日の目標を決める時間に通知します。通知の許可は端末側でも必要です。</p>
+          <p class="settings-copy">指定した時刻に「今日の目標を決めよう」と通知します。iPhoneはiOS 16.4以上で、Safariの共有メニューからホーム画面に追加してからオンにしてください。</p>
           <div class="inline-edit-row reminder-time-row">
             <label class="field-label" for="reminder-time">通知時刻</label>
             <input class="time-input" type="time" id="reminder-time" value="08:00">
           </div>
           <button class="button button-outline button-small" id="save-reminder-button">通知設定を保存</button>
+          <p class="notification-status" id="notification-status" role="status" aria-live="polite">通知はオフです。</p>
+        </section>
+
+        <section class="settings-card">
+          <div class="settings-card-heading">
+            <div><h2>仲間の活動通知</h2></div>
+          </div>
+          <p class="settings-copy">自分がタイムライン共有をオンにしたグループで、仲間の活動開始と10 ARCごとの到達を通知します。</p>
+          <label class="activity-alert-toggle" for="activity-notifications-enabled">
+            <span>グループの活動通知を受け取る</span>
+            <input type="checkbox" id="activity-notifications-enabled">
+          </label>
+          <p class="notification-status" id="activity-notification-status" role="status" aria-live="polite">通知はオフです。</p>
         </section>
 
         <section class="settings-card">

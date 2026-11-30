@@ -1,13 +1,11 @@
-if (window.top !== window.self) {
-  try { window.top.location = window.location.href; } catch { /* Framed by a sandbox that blocks top navigation. */ }
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
   const STORE = 'arc-prototype-v2';
+  const SYNC_STORE_PREFIX = `${STORE}:sync:`;
   const API_ROOT = String(window.ARC_API_URL || '').replace(/\/$/, '');
   const TOKEN_KEY = 'arc-session-token';
+  const PUSH_DEVICE_KEY = 'arc-push-device-token';
   let sessionToken = localStorage.getItem(TOKEN_KEY) || '';
   let pendingAccountAction = null;
   let groupDay = null;
@@ -22,7 +20,7 @@ document.addEventListener('DOMContentLoaded', () => {
       { id: 'meditation', name: '瞑想', icon: 'circle-dot', effective: true },
     ],
     records: [], current: null, goals: {}, profile: 'あなた', groups: [], selectedGroup: '',
-    reminder: { enabled: false, time: '08:00' }, likes: 0, shared: {},
+    reminder: { enabled: false, time: '08:00' }, activityNotifications: false, likes: 0, shared: {},
   };
   function freshState() {
     return {
@@ -32,21 +30,35 @@ document.addEventListener('DOMContentLoaded', () => {
       reminder: { ...defaults.reminder }, shared: {}, remoteUser: null,
     };
   }
-  function readStoredState() {
-    try { return { ...freshState(), ...JSON.parse(localStorage.getItem(STORE) || '{}') }; }
+  function readStoredState(key) {
+    try { return { ...freshState(), ...JSON.parse(localStorage.getItem(key) || '{}') }; }
     catch { return freshState(); }
   }
-  let state = readStoredState();
+  let state = readStoredState(STORE);
   let selectedDate = dayKey();
   let toastTimer;
+  let lastReportedMilestone = { day: '', arc: 0 };
 
-  function save() { localStorage.setItem(STORE, JSON.stringify(state)); }
-  function activateAccount(user, preserveAnonymous = false) {
-    const previousId = state.remoteUser?.id || '';
-    if ((previousId && previousId !== user.id) || (!previousId && !preserveAnonymous)) state = freshState();
+  function syncStoreKey(userId) { return `${SYNC_STORE_PREFIX}${userId}`; }
+  function loadSyncState(userId) {
+    try { return { records: {}, goals: {}, ...JSON.parse(localStorage.getItem(syncStoreKey(userId)) || '{}') }; }
+    catch { return { records: {}, goals: {} }; }
+  }
+  function save() {
+    localStorage.setItem(STORE, JSON.stringify(state));
+  }
+  function activateAccount(user) {
+    const oldUserId = state.remoteUser?.id || '';
+    if (oldUserId && oldUserId !== user.id) {
+      for (const key of Object.keys(localStorage)) {
+        if (key === STORE || key.startsWith(`${STORE}:`)) localStorage.removeItem(key);
+      }
+      state = freshState();
+    }
     state.remoteUser = { id: user.id, display_name: user.display_name };
     state.profile = user.display_name;
     save();
+    return oldUserId && oldUserId !== user.id ? 'switched' : oldUserId === user.id ? 'same' : 'first';
   }
   function clearDeviceState() {
     for (const key of Object.keys(localStorage)) {
@@ -58,6 +70,24 @@ document.addEventListener('DOMContentLoaded', () => {
     save();
     renderAll();
     setConnection(false);
+  }
+  function recordPayload(record) {
+    return {
+      id: record.id, name: record.name, start: record.start, end: record.end,
+      effective: record.effective !== false, edited: Boolean(record.edited),
+    };
+  }
+  function recordSignature(record) { return JSON.stringify(recordPayload(record)); }
+  function goalSignature(period, key, text) { return JSON.stringify([period, key, String(text)]); }
+  function markRecordSynced(userId, record) {
+    const sync = loadSyncState(userId);
+    sync.records[record.id] = recordSignature(record);
+    localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
+  }
+  function markGoalSynced(userId, period, key, text) {
+    const sync = loadSyncState(userId);
+    sync.goals[`${period}:${key}`] = goalSignature(period, key, text);
+    localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
   }
   async function api(path, options = {}) {
     if (!API_ROOT) throw new Error('共有APIがまだ接続されていません');
@@ -75,27 +105,184 @@ document.addEventListener('DOMContentLoaded', () => {
       };
       const error = new Error(messages[data.error] || data.error || `API error (${response.status})`);
       error.code = data.error;
-      error.status = response.status;
       throw error;
     }
     return data;
   }
   function accountReady() { return Boolean(sessionToken && API_ROOT); }
+  function isIOSDevice() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function isInstalledApp() {
+    return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  }
+  function pushDeviceToken() {
+    let token = localStorage.getItem(PUSH_DEVICE_KEY);
+    if (!token) {
+      token = [...crypto.getRandomValues(new Uint8Array(32))].map((value) => value.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(PUSH_DEVICE_KEY, token);
+    }
+    return token;
+  }
+  function decodeVapidKey(value) {
+    const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  }
+  function notificationStatus(message) { $('#notification-status').textContent = message; }
+  async function savePushSubscription(subscription) {
+    await api('/v1/notifications/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        device_token: pushDeviceToken(),
+        subscription: subscription.toJSON(),
+        reminder_time: $('#reminder-time').value || '08:00',
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        reminder_enabled: Boolean(state.reminder.enabled),
+        activity_enabled: Boolean(state.activityNotifications),
+      }),
+    });
+  }
+  async function getOrCreatePushSubscription() {
+    if (!window.isSecureContext) throw new Error('通知にはHTTPS接続が必要です。');
+    if (isIOSDevice() && !isInstalledApp()) throw new Error('iPhoneではSafariの共有メニューからホーム画面に追加し、ARCのアイコンを開いてください。');
+    if (!API_ROOT) throw new Error('通知サーバーがまだ接続されていません。Cloudflare Workerの設定後に利用できます。');
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('このブラウザはWeb Pushに対応していません。');
+    // Start the permission request directly from the user's tap; iOS requires this gesture.
+    const permissionPromise = Notification.permission === 'default'
+      ? Notification.requestPermission()
+      : Promise.resolve(Notification.permission);
+    const configPromise = api('/v1/notifications/public-key');
+    const [config, permission] = await Promise.all([configPromise, permissionPromise]);
+    if (permission !== 'granted') throw new Error('通知が許可されていません。端末の通知設定からARCを許可してください。');
+    const registration = await navigator.serviceWorker.register('./service-worker.js', { scope: './' });
+    await navigator.serviceWorker.ready;
+    const existing = await registration.pushManager.getSubscription();
+    if (existing) return existing;
+    return registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: decodeVapidKey(config.public_key),
+    });
+  }
+  async function enableNotifications() {
+    const checkbox = $('#notifications-enabled');
+    try {
+      state.reminder.enabled = true;
+      const subscription = await getOrCreatePushSubscription();
+      await savePushSubscription(subscription);
+      state.reminder = { enabled: true, time: $('#reminder-time').value || '08:00' };
+      save();
+      checkbox.checked = true;
+      notificationStatus(`通知オン · 毎日 ${state.reminder.time}（${Intl.DateTimeFormat().resolvedOptions().timeZone || '端末の時刻'}）`);
+      notify('朝の目標通知をオンにしたよ');
+    } catch (error) {
+      state.reminder.enabled = false;
+      save();
+      checkbox.checked = false;
+      notificationStatus(error.message || '通知を設定できませんでした。');
+    }
+  }
+  async function enableActivityNotifications() {
+    const checkbox = $('#activity-notifications-enabled');
+    try {
+      if (!accountReady()) throw new Error('グループ通知には共有アカウントが必要です。先に復旧コードでアカウントを作成してください。');
+      state.activityNotifications = true;
+      const subscription = await getOrCreatePushSubscription();
+      await savePushSubscription(subscription);
+      save();
+      checkbox.checked = true;
+      $('#activity-notification-status').textContent = '活動開始と10 ARCごとの通知を受け取ります。';
+    } catch (error) {
+      state.activityNotifications = false;
+      save();
+      checkbox.checked = false;
+      $('#activity-notification-status').textContent = error.message || 'グループ通知を設定できませんでした。';
+    }
+  }
+  async function disablePushDevice() {
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration('./');
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (API_ROOT) await api('/v1/notifications/register', { method: 'DELETE', body: JSON.stringify({ device_token: pushDeviceToken() }) });
+      if (subscription) await subscription.unsubscribe();
+    } catch { /* Local opt-out stays effective if the API is offline. */ }
+  }
+  async function disableNotifications() {
+    state.reminder = { enabled: false, time: $('#reminder-time').value || '08:00' };
+    save();
+    notificationStatus('通知はオフです。');
+    if (state.activityNotifications) {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        if (subscription) await savePushSubscription(subscription);
+      } catch { /* Activity alerts remain enabled locally and can sync next time. */ }
+    } else await disablePushDevice();
+  }
+  async function disableActivityNotifications() {
+    state.activityNotifications = false;
+    save();
+    $('#activity-notification-status').textContent = 'グループ通知はオフです。';
+    if (state.reminder.enabled) {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        if (subscription) await savePushSubscription(subscription);
+      } catch { /* Reminder remains enabled locally and can sync next time. */ }
+    } else await disablePushDevice();
+  }
+  async function refreshNotificationSetting() {
+    $('#activity-notifications-enabled').checked = Boolean(state.activityNotifications);
+    if (!state.reminder.enabled && !state.activityNotifications) {
+      notificationStatus('通知はオフです。');
+      $('#activity-notification-status').textContent = 'グループ通知はオフです。';
+      return;
+    }
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') throw new Error('通知の許可を確認してください。');
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) throw new Error('この端末の通知登録が見つかりません。オンにし直してください。');
+      await savePushSubscription(subscription);
+      notificationStatus(state.reminder.enabled ? `通知オン · 毎日 ${state.reminder.time || '08:00'}` : '朝の目標通知はオフです。');
+      $('#activity-notification-status').textContent = state.activityNotifications ? '活動開始と10 ARCごとの通知を受け取ります。' : 'グループ通知はオフです。';
+    } catch (error) {
+      state.reminder.enabled = false;
+      state.activityNotifications = false;
+      save();
+      $('#notifications-enabled').checked = false;
+      $('#activity-notifications-enabled').checked = false;
+      notificationStatus(error.message || '通知はオフです。');
+      $('#activity-notification-status').textContent = error.message || 'グループ通知はオフです。';
+    }
+  }
   function setConnection(connected) {
     $('#connection-label').textContent = connected ? 'グループ同期中' : (API_ROOT ? '端末内保存 · 未接続' : '端末内保存');
     $('#account-status').textContent = connected ? '同期アカウント接続中' : '未接続';
-    $('#account-logout').hidden = !connected;
     $('#account-action').textContent = connected ? '復旧コードを使って別端末へ移行' : '共有アカウントを作成 / 復旧';
+    $('#account-logout').hidden = !connected;
   }
   async function syncRecord(record) {
     if (!accountReady()) return;
-    try { await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) }); }
+    const userId = state.remoteUser?.id;
+    try {
+      await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
+      if (userId) markRecordSynced(userId, record);
+    }
     catch (error) { notify(`記録は端末に保存済み。同期できません: ${error.message}`); }
   }
   async function syncGoal(period, key, text) {
     if (!accountReady()) return;
-    try { await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: key, text }) }); }
+    const userId = state.remoteUser?.id;
+    try {
+      await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: key, text }) });
+      if (userId) markGoalSynced(userId, period, key, text);
+    }
     catch (error) { notify(`目標は端末に保存済み。同期できません: ${error.message}`); }
+  }
+  function notifyActivityStart(activity) {
+    if (!accountReady()) return;
+    api('/v1/activity-starts', { method: 'POST', body: JSON.stringify({ activity }) }).catch(() => {});
   }
   function periodKey(period) {
     if (period === 'day') return selectedDate;
@@ -111,28 +298,44 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   async function pullRemoteData() {
     if (!accountReady()) return;
+    const userId = state.remoteUser?.id;
     const today = new Date(); const from = new Date(today); from.setDate(today.getDate() - 364);
     const query = new URLSearchParams({ from: dayKey(from), to: dayKey(today), tz_offset: String(today.getTimezoneOffset()) });
     const result = await api(`/v1/records?${query}`);
     const remote = result.records.map((r) => ({ ...r, date: dayKey(new Date(r.start)), effective: Boolean(r.effective), edited: Boolean(r.edited) }));
     const byId = new Map(state.records.map((r) => [r.id, r]));
-    remote.forEach((r) => byId.set(r.id, { ...byId.get(r.id), ...r })); state.records = [...byId.values()];
+    remote.forEach((r) => {
+      if (userId) markRecordSynced(userId, r);
+      byId.set(r.id, { ...byId.get(r.id), ...r });
+    }); state.records = [...byId.values()];
     for (const period of ['day', 'week', 'month']) {
       const key = periodKey(period); const value = await api(`/v1/goals?${new URLSearchParams({ period, period_key: key })}`);
-      if (value.text) state.goals[`${period}:${key}`] = value.text;
+      if (value.text) {
+        state.goals[`${period}:${key}`] = value.text;
+        if (userId) markGoalSynced(userId, period, key, value.text);
+      }
     }
     save(); renderAll();
   }
   async function uploadLocalData() {
-    if (!accountReady()) return;
+    const userId = state.remoteUser?.id;
+    if (!accountReady() || !userId) return;
+    const sync = loadSyncState(userId);
     for (const record of state.records) {
-      await api('/v1/records', { method: 'PUT', body: JSON.stringify(record) });
+      const signature = recordSignature(record);
+      if (sync.records[record.id] === signature) continue;
+      await api('/v1/records', { method: 'PUT', body: JSON.stringify(recordPayload(record)) });
+      sync.records[record.id] = signature;
+      localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
     }
     for (const [key, text] of Object.entries(state.goals)) {
       const [period, ...parts] = key.split(':');
-      if (['day', 'week', 'month'].includes(period) && text) {
-        await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: parts.join(':'), text }) });
-      }
+      const periodKeyValue = parts.join(':');
+      const signature = goalSignature(period, periodKeyValue, text);
+      if (!['day', 'week', 'month'].includes(period) || !text || sync.goals[key] === signature) continue;
+      await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: periodKeyValue, text }) });
+      sync.goals[key] = signature;
+      localStorage.setItem(syncStoreKey(userId), JSON.stringify(sync));
     }
   }
   function showRecoveryCode(code) {
@@ -155,23 +358,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const recovery = String(data.get('recovery_code') || '').trim();
       const displayName = String(data.get('display_name') || '').trim() || 'あなた';
       try {
-        if (accountReady()) {
-          try {
-            const current = await api('/v1/me');
-            activateAccount(current.user);
-            await uploadLocalData();
-          } catch (currentError) {
-            if (currentError.code !== 'authentication_required') throw currentError;
-            sessionToken = '';
-            localStorage.removeItem(TOKEN_KEY);
-          }
-        }
+        if (accountReady() && state.remoteUser?.id) await uploadLocalData();
         const result = recovery
           ? await api('/v1/recover', { method: 'POST', body: JSON.stringify({ recovery_code: recovery }) })
           : await api('/v1/accounts', { method: 'POST', body: JSON.stringify({ display_name: displayName }) });
-        activateAccount(result.user, !recovery);
         sessionToken = result.session_token; localStorage.setItem(TOKEN_KEY, sessionToken);
-        $('#display-name').value = state.profile; setConnection(true);
+        activateAccount(result.user); $('#display-name').value = state.profile; setConnection(true);
         showRecoveryCode(result.recovery_code);
         return false;
       } catch (error) { notify(`接続できません: ${error.message}`); return false; }
@@ -321,6 +513,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.current = { id: crypto.randomUUID(), activityId, name, start: startedAt.toISOString(), effective: isEffective };
     save();
     renderAll();
+    notifyActivityStart(name);
     if (activityId) focusActivityButton(activityId);
   }
   function updateActivityClock() {
@@ -400,6 +593,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
     const arc = Math.floor(minutes / 5);
     $('#arc-score').textContent = String(arc);
+    if (isToday && accountReady()) {
+      const day = dayKey();
+      if (lastReportedMilestone.day !== day) lastReportedMilestone = { day, arc: 0 };
+      const milestone = Math.floor(arc / 10) * 10;
+      if (milestone >= 10 && milestone > lastReportedMilestone.arc) {
+        lastReportedMilestone.arc = milestone;
+        api('/v1/arc-milestones', { method: 'POST', body: JSON.stringify({ day, arc: milestone }) }).catch(() => {
+          if (lastReportedMilestone.day === day && lastReportedMilestone.arc === milestone) lastReportedMilestone.arc = milestone - 10;
+        });
+      }
+    }
     const wholeMinutes = Math.floor(minutes);
     const hours = Math.floor(wholeMinutes / 60);
     $('#effective-time').textContent = hours ? `${hours}時間${wholeMinutes % 60}分` : `${wholeMinutes}分`;
@@ -495,7 +699,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         const result = await api('/v1/invites/redeem', { method: 'POST', body: JSON.stringify({ code: data.get('code').trim() }) });
         state.selectedGroup = result.group.id; await refreshGroups(false); notify('グループに参加したよ');
-      } catch (error) { notify(error.message === 'invite_expired_or_used' ? '招待コードは期限切れか、使用済みです' : `参加できません: ${error.message}`); return false; }
+      } catch (error) { notify(error.code === 'invite_expired_or_used' ? '招待コードは期限切れか、使用済みです' : `参加できません: ${error.message}`); return false; }
     });
   }
   function requireAccount(action) {
@@ -507,8 +711,22 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const result = await api(`/v1/groups/${encodeURIComponent(groupId)}/invites`, { method: 'POST', body: '{}' });
       const expires = new Date(result.expires_at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
-      $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">招待コード</h2><p class="modal-subtitle">1回だけ使えます。${expires}に期限切れになります。</p><div class="code-box" id="invite-code-value">${escapeHtml(result.code)}</div><div class="modal-actions"><button class="button button-outline" type="button" id="copy-invite-code">コピー</button><button class="button button-primary" type="button" id="close-invite-code">閉じる</button></div>`;
+      $('#modal-content').innerHTML = `<h2 class="modal-title" id="modal-title">招待コード</h2><p class="modal-subtitle">1回だけ使えます。${expires}に期限切れになります。</p><div class="code-box" id="invite-code-value">${escapeHtml(result.code)}</div><div class="modal-actions"><button class="button button-primary" type="button" id="share-invite-code">共有</button><button class="button button-outline" type="button" id="copy-invite-code">コピー</button><button class="button button-outline" type="button" id="close-invite-code">閉じる</button></div>`;
       $('#modal-backdrop').hidden = false;
+      $('#share-invite-code').addEventListener('click', async () => {
+        const groupName = state.groups.find((group) => group.id === groupId)?.name || 'ARCグループ';
+        const text = `${groupName}への招待です。\n招待コード：${result.code}\n有効期限：${expires}\n参加はこちら：`;
+        const shareData = { title: `${groupName}への招待`, text, url: 'https://twokumin.github.io/arc/' };
+        if (navigator.share) {
+          try { await navigator.share(shareData); }
+          catch (error) { if (error.name !== 'AbortError') notify('共有できませんでした。コピーを使ってください。'); }
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(`${text} https://twokumin.github.io/arc/`);
+          notify('招待内容をコピーしたよ');
+        } catch { notify(`招待コード: ${result.code}`); }
+      });
       $('#copy-invite-code').addEventListener('click', async () => { try { await navigator.clipboard.writeText(result.code); notify('招待コードをコピーしたよ'); } catch { notify(`招待コード: ${result.code}`); } });
       $('#close-invite-code').addEventListener('click', closeModal);
     } catch (error) { notify(`招待コードを作れません: ${error.message}`); }
@@ -567,8 +785,30 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('#display-name').value = state.profile;
   $('#notifications-enabled').checked = Boolean(state.reminder.enabled);
+  $('#activity-notifications-enabled').checked = Boolean(state.activityNotifications);
   $('#reminder-time').value = state.reminder.time || '08:00';
-  $('#save-reminder-button').addEventListener('click', () => { state.reminder = { enabled: $('#notifications-enabled').checked, time: $('#reminder-time').value }; save(); notify('通知設定を保存したよ'); });
+  $('#notifications-enabled').addEventListener('change', (event) => {
+    if (event.currentTarget.checked) enableNotifications();
+    else disableNotifications();
+  });
+  $('#save-reminder-button').addEventListener('click', async () => {
+    state.reminder.time = $('#reminder-time').value || '08:00';
+    save();
+    if (state.reminder.enabled) {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        if (!subscription) throw new Error('通知登録がありません。通知をオンにし直してください。');
+        await savePushSubscription(subscription);
+        notificationStatus(`通知オン · 毎日 ${state.reminder.time}`);
+      } catch (error) { notificationStatus(error.message || '時刻を保存できませんでした。'); }
+    }
+    notify(`通知時刻を ${state.reminder.time} に保存したよ`);
+  });
+  $('#activity-notifications-enabled').addEventListener('change', (event) => {
+    if (event.currentTarget.checked) enableActivityNotifications();
+    else disableActivityNotifications();
+  });
   $('#profile-button').addEventListener('click', () => { document.querySelector('[data-screen="settings"]').click(); $('#display-name').focus({ preventScroll: true }); });
   $('#account-action').addEventListener('click', openAccountModal);
   $('#account-logout').addEventListener('click', openLogoutModal);
@@ -582,10 +822,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const edit = event.target.closest('[data-edit-activity]');
     if (edit) return openActivityModal(state.activities.find((a) => a.id === edit.dataset.editActivity));
     const del = event.target.closest('[data-delete-activity]');
-    if (del) {
-      if (!window.confirm('活動項目を一覧から削除しますか？過去の記録は残ります。')) return;
-      state.activities = state.activities.filter((a) => a.id !== del.dataset.deleteActivity); save(); renderActivities(); notify('活動項目を削除したよ'); return;
-    }
+    if (del) { state.activities = state.activities.filter((a) => a.id !== del.dataset.deleteActivity); save(); renderActivities(); notify('活動項目を削除したよ'); return; }
     const editRecord = event.target.closest('[data-edit-record]');
     if (editRecord && !editRecord.dataset.liveRecord) return openRecordModal(state.records.find((r) => r.id === editRecord.dataset.editRecord));
     const selectGroup = event.target.closest('[data-select-group]');
@@ -596,16 +833,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (refresh) { const group = state.groups.find((g) => g.id === refresh.dataset.refreshGroup); return refreshGroupDay(group); }
     const leave = event.target.closest('[data-group-leave]');
     if (leave) {
-      if (!window.confirm('このグループを退出しますか？再参加には招待が必要です。')) return;
       api(`/v1/groups/${encodeURIComponent(leave.dataset.groupLeave)}/members`, { method: 'DELETE' }).then(() => { state.selectedGroup = ''; return refreshGroups(false); }).then(() => notify('グループを退出したよ')).catch((error) => notify(`退出できません: ${error.message}`)); return;
     }
     const like = event.target.closest('[data-like-group]');
     if (like) { api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: like.dataset.likeGroup, receiver_id: like.dataset.likeUser }) }).then(() => notify('いいねを送ったよ')).catch((error) => notify(error.message === 'daily_like_limit' ? '今日のいいね上限に達しました' : `送信できません: ${error.message}`)); return; }
     const removeMember = event.target.closest('[data-member-remove]');
-    if (removeMember) {
-      if (!window.confirm('このメンバーをグループから削除しますか？')) return;
-      api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return;
-    }
+    if (removeMember) { api(`/v1/groups/${encodeURIComponent(removeMember.dataset.memberRemove)}/members/${encodeURIComponent(removeMember.dataset.userId)}`, { method: 'DELETE' }).then(() => refreshGroups(false)).then(() => notify('メンバーを削除したよ')).catch((error) => notify(`削除できません: ${error.message}`)); return; }
     const eventButton = event.target.closest('[data-create-event]');
     if (eventButton) openModal('予定を作成', '勉強会・合トレ・作業会など。', `${textField('予定名', 'name', '', '例：朝の作業会')}<label class="field-label" for="event-start">日時</label><input class="text-input" type="datetime-local" id="event-start" name="start" required>`, (data) => { notify(`「${data.get('name')}」を予定に追加したよ（端末内の試作）`); });
   });
@@ -616,19 +849,14 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   renderAll();
+  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('./service-worker.js', { scope: './' }).catch(() => {});
+  refreshNotificationSetting();
   setConnection(accountReady());
   if (accountReady()) {
-    api('/v1/me').then((result) => {
-      activateAccount(result.user);
-      $('#display-name').value = state.profile;
-      setConnection(true);
-      return uploadLocalData();
-    }).then(() => refreshGroups(false)).catch((error) => {
+    api('/v1/me').then((result) => { activateAccount(result.user); $('#display-name').value = state.profile; setConnection(true); return uploadLocalData(); }).then(() => refreshGroups(false)).catch((error) => {
       setConnection(false);
-      if (error.code === 'authentication_required' || error.status === 401) {
-        sessionToken = '';
-        localStorage.removeItem(TOKEN_KEY);
-      }
+      if (error.code === 'authentication_required') { sessionToken = ''; localStorage.removeItem(TOKEN_KEY); }
+      else notify(`同期できません: ${error.message}`);
     });
   }
   setInterval(() => { if (state.current) updateActivityClock(); }, 1000);

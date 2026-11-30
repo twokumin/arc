@@ -18,6 +18,21 @@ The API is a Cloudflare Worker backed by D1:
 4. Add a D1 binding named `DB` pointing to `arc-data`, and set `ALLOWED_ORIGIN` to `https://twokumin.github.io`.
 5. Copy the Worker `workers.dev` URL into `window.ARC_API_URL` in `api-config.js`, then commit the change to `main`.
 
+### Push notifications
+
+The app sends scheduled Web Push notifications through the same Worker. Existing D1 databases need both migrations once:
+
+Run the migration commands from `outputs/arc/api`:
+
+```sh
+npx wrangler d1 execute arc-data --remote --file=migrations/0002_push_notifications.sql
+npx wrangler d1 execute arc-data --remote --file=migrations/0003_group_activity_notifications.sql
+```
+
+Generate a VAPID key pair from `outputs/arc` with `node api/scripts/generate-vapid-keys.mjs`. Add `VAPID_PUBLIC_KEY` as a Worker variable and `VAPID_PRIVATE_KEY` as a Worker secret in Cloudflare. Keep the private key out of GitHub. `VAPID_SUBJECT` is already set to the ARC site in `api/wrangler.toml`. In the `api` directory, run `npx wrangler deploy` so the every-minute Cron Trigger is installed, or configure the same trigger in the Cloudflare dashboard. Then deploy the updated GitHub Pages files.
+
+On iPhone with iOS 16.4 or later, open ARC in Safari, choose Share → Add to Home Screen, launch ARC from its new icon, then enable notifications in Settings. The chosen local time is sent by the Worker once per day. Group members can opt into activity-start and every-10-ARC alerts; senders generate those alerts only in groups where they enabled timeline sharing. The Worker checks once a minute; Cloudflare currently lists 100,000 requests per day and 10 ms CPU per Cron invocation on the Free plan, so larger subscription lists may need batching or a paid plan. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
+
 Keep the API URL and database ID as configuration, and never add account passwords or API tokens to this public repository.
 
 ## Shared behavior
