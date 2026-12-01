@@ -1338,8 +1338,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const last = new Date(today);
     if (statsView === 'month') {
       first.setDate(1);
-      first.setMonth(first.getMonth() - statsOffset);
-      last.setFullYear(first.getFullYear(), first.getMonth() + 1, 0);
+      first.setMonth(0, 1);
+      first.setFullYear(first.getFullYear() - statsOffset);
+      last.setFullYear(first.getFullYear(), 11, 31);
     } else {
       last.setDate(last.getDate() - statsOffset * 7);
       first.setTime(last.getTime());
@@ -1429,23 +1430,24 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function renderStatsMonth(days, todayKey) {
     const weekdays = ['月', '火', '水', '木', '金', '土', '日'];
-    const leading = (days[0].date.getDay() + 6) % 7;
-    const blanks = '<span aria-hidden="true"></span>'.repeat(leading);
-    const cells = days.map((day) => {
-      if (day.key > todayKey) return `<span class="stats-cell is-future" aria-hidden="true">${day.date.getDate()}</span>`;
-      return `<button class="stats-cell" type="button" data-stats-date="${day.key}" data-level="${heatLevel(statsDayArc(day))}" aria-label="${escapeHtml(statsDayLabel(day))}" ${day.key === todayKey ? 'aria-current="date"' : ''}>${day.date.getDate()}</button>`;
-    }).join('');
+    const byDate = new Map(days.map((day) => [day.key, day]));
+    const first = new Date(days[0].date);
+    first.setDate(first.getDate() - (first.getDay() + 6) % 7);
+    const weeks = [];
+    for (let week = 0; week < 53; week++) {
+      const monday = new Date(first); monday.setDate(first.getDate() + week * 7);
+      const cells = weekdays.map((_, weekday) => {
+        const date = new Date(monday); date.setDate(monday.getDate() + weekday);
+        const day = byDate.get(dayKey(date));
+        if (!day || day.key > todayKey) return '<span class="stats-cell is-future" aria-hidden="true"></span>';
+        return `<button class="stats-cell" type="button" data-stats-date="${day.key}" data-level="${heatLevel(statsDayArc(day))}" aria-label="${escapeHtml(statsDayLabel(day))}" ${day.key === todayKey ? 'aria-current="date"' : ''}></button>`;
+      }).join('');
+      const month = monday.getDate() <= 7 ? `<span class="stats-month-label">${monday.getMonth() + 1}月</span>` : '<span></span>';
+      weeks.push(`<div class="stats-week-column">${month}${cells}</div>`);
+    }
     const levels = [0, 1, 2, 3, 4].map((level) => `<i class="stats-key heat-key" data-level="${level}"></i>`).join('');
-    const maxArc = Math.max(1, ...days.filter((day) => day.key <= todayKey).map(statsDayArc));
-    const trend = days.filter((day) => day.key <= todayKey).map((day) => {
-      const value = statsDayArc(day);
-      const height = Math.max(value ? 8 : 2, value / maxArc * 100);
-      return `<span class="stats-trend-bar" data-level="${heatLevel(value)}" style="--bar-height:${height}%" title="${day.date.getDate()}日 ${value} ARC"></span>`;
-    }).join('');
-    return `<div class="stats-calendar"><div class="stats-weekdays" aria-hidden="true">${weekdays.map((d) => `<span>${d}</span>`).join('')}</div>
-      <div class="stats-cells">${blanks}${cells}</div></div>
-      <div class="stats-legend stats-heat-legend" aria-label="1日のARC。0、1から11、12から23、24から47、48以上"><span>0</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>48+ ARC</span></div>
-      <section class="stats-trend" aria-label="日ごとのARC推移"><h3>日ごとの推移</h3><div class="stats-trend-bars" role="img" aria-label="月内の日ごとのARCを棒の高さで表示">${trend}</div></section>`;
+    return `<div class="stats-year-scroll"><div class="stats-year-grid"><div class="stats-weekday-labels">${weekdays.map((d) => `<span>${d}</span>`).join('')}</div><div class="stats-year-weeks">${weeks.join('')}</div></div></div>
+      <div class="stats-legend stats-heat-legend" aria-label="少ないARCから多いARC"><span>少</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>多</span></div>`;
   }
   function renderStats() {
     const today = new Date();
@@ -1458,7 +1460,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const summary = collectStatistics(days, summaryRecords, todayKey, !month);
     const formatDate = (day) => `${day.date.getMonth() + 1}/${day.date.getDate()}`;
     const rangeLabel = month
-      ? days[0].date.toLocaleDateString('ja-JP', { year: 'numeric', month: 'long' })
+      ? days[0].date.getFullYear() + '年'
       : `${formatDate(days[0])} – ${formatDate(days[days.length - 1])}`;
     if ($('#stats-range').textContent !== rangeLabel) $('#stats-range').textContent = rangeLabel;
     $('#stats-next').disabled = statsOffset === 0;
