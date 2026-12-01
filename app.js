@@ -1436,9 +1436,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return `<button class="stats-cell" type="button" data-stats-date="${day.key}" data-level="${heatLevel(statsDayArc(day))}" aria-label="${escapeHtml(statsDayLabel(day))}" ${day.key === todayKey ? 'aria-current="date"' : ''}>${day.date.getDate()}</button>`;
     }).join('');
     const levels = [0, 1, 2, 3, 4].map((level) => `<i class="stats-key heat-key" data-level="${level}"></i>`).join('');
+    const maxArc = Math.max(1, ...days.filter((day) => day.key <= todayKey).map(statsDayArc));
+    const trend = days.filter((day) => day.key <= todayKey).map((day) => {
+      const value = statsDayArc(day);
+      const height = Math.max(value ? 8 : 2, value / maxArc * 100);
+      return `<span class="stats-trend-bar" data-level="${heatLevel(value)}" style="--bar-height:${height}%" title="${day.date.getDate()}日 ${value} ARC"></span>`;
+    }).join('');
     return `<div class="stats-calendar"><div class="stats-weekdays" aria-hidden="true">${weekdays.map((d) => `<span>${d}</span>`).join('')}</div>
       <div class="stats-cells">${blanks}${cells}</div></div>
-      <div class="stats-legend stats-heat-legend" aria-label="1日のARC。0、1から11、12から23、24から47、48以上"><span>0 ARC</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>48+ ARC</span></div>`;
+      <div class="stats-legend stats-heat-legend" aria-label="1日のARC。0、1から11、12から23、24から47、48以上"><span>0</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>48+ ARC</span></div>
+      <section class="stats-trend" aria-label="日ごとのARC推移"><h3>日ごとの推移</h3><div class="stats-trend-bars" role="img" aria-label="月内の日ごとのARCを棒の高さで表示">${trend}</div></section>`;
   }
   function renderStats() {
     const today = new Date();
@@ -1539,6 +1546,18 @@ document.addEventListener('DOMContentLoaded', () => {
     selectDate(day.dataset.statsDate);
     $('#date-button').focus({ preventScroll: true });
   });
+  let statsSwipeStart = null;
+  $('#stats-chart').addEventListener('touchstart', (event) => {
+    if (statsView === 'month' && event.touches.length === 1) statsSwipeStart = event.touches[0].clientX;
+  }, { passive: true });
+  $('#stats-chart').addEventListener('touchend', (event) => {
+    if (statsView !== 'month' || statsSwipeStart === null) return;
+    const delta = event.changedTouches[0].clientX - statsSwipeStart;
+    statsSwipeStart = null;
+    if (Math.abs(delta) < 48) return;
+    statsOffset = Math.max(0, statsOffset + (delta < 0 ? 1 : -1));
+    refreshStats();
+  }, { passive: true });
   $('#day-goal-button').addEventListener('click', () => setGoal('day'));
   $('#goal-more').addEventListener('click', (event) => {
     const periods = $('#period-goals');
