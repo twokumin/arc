@@ -1224,7 +1224,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const records = own && !shared ? state.records.filter((r) => r.date === selectedDate)
         : dayRecords.filter((r) => r.user_id === m.id && (!own || !deletedIds.has(r.id)));
       const dayMember = groupDay?.members?.find((member) => member.id === m.id);
-      const arc = own && !shared ? scoreDateArc(selectedDate).total : dayMember?.arc;
+      const arc = dayMember?.arc ?? (own && !shared ? scoreDateArc(selectedDate).total : null);
       const goalItems = goals.filter((g) => g.user_id === m.id && g.text).map((g) => `<small>${{ day: '今日', week: '今週', month: '今月' }[g.period]}：${escapeHtml(g.text)}</small>`).join('');
       const timeline = shared || own ? `<div class="member-timeline-preview" role="img" aria-label="${selectedDate === dayKey() ? '今日' : 'この日'}の活動時間">${records.map((r) => {
         const dayStart = new Date(`${selectedDate}T00:00:00`);

@@ -634,6 +634,14 @@ async function handle(request, env) {
         WHERE r.starts_at < ? AND r.ends_at > ? ORDER BY r.starts_at`).bind(groupId, end, start).all();
       records = result.results;
     }
+    const ownMember = members.results.find((item) => item.id === user.id);
+    let ownPrivateRecords = [];
+    if (ownMember && !ownMember.sharing_enabled) {
+      const result = await env.DB.prepare(`SELECT id, user_id, activity_name, starts_at, ends_at, effective, edited
+        FROM timeline_records WHERE user_id = ? AND starts_at < ? AND ends_at > ? ORDER BY starts_at`)
+        .bind(user.id, end, start).all();
+      ownPrivateRecords = result.results;
+    }
     const rule = await env.DB.prepare('SELECT goal_penalty_enabled FROM group_arc_rules WHERE group_id = ?').bind(groupId).first();
     const eventRows = await env.DB.prepare(`SELECT p.user_id, e.starts_at, e.ends_at, p.joined_at, p.left_at
       FROM group_events e JOIN group_event_participants p ON p.event_id = e.id
@@ -658,9 +666,10 @@ async function handle(request, env) {
     const groupGoalPenaltyEnabled = rule ? Boolean(rule.goal_penalty_enabled) : true;
     const membersWithArc = members.results.map((m) => {
       const visible = Boolean(m.sharing_enabled);
-      const userRecords = visible ? records.filter((record) => record.user_id === m.id) : [];
+      const own = m.id === user.id;
+      const userRecords = visible ? records.filter((record) => record.user_id === m.id) : own ? ownPrivateRecords : [];
       const startMs = Date.parse(start); const endMs = Date.parse(end);
-      const arc = visible ? scoreArc({ records: userRecords, eventWindows: eventsByUser.get(m.id) || [], start: startMs, end: endMs,
+      const arc = visible || own ? scoreArc({ records: userRecords, eventWindows: eventsByUser.get(m.id) || [], start: startMs, end: endMs,
         hasGoal: goalsByUser.has(m.id), goalPenaltyEnabled: groupGoalPenaltyEnabled, likes: likesByUser.get(m.id) || 0 }).total : null;
       return { ...m, sharing_enabled: visible, arc };
     });
