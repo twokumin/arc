@@ -1446,7 +1446,7 @@ document.addEventListener('DOMContentLoaded', () => {
       weeks.push(`<div class="stats-week-column">${month}${cells}</div>`);
     }
     const levels = [0, 1, 2, 3, 4].map((level) => `<i class="stats-key heat-key" data-level="${level}"></i>`).join('');
-    return `<div class="stats-year-scroll"><div class="stats-year-grid"><div class="stats-weekday-labels">${weekdays.map((d) => `<span>${d}</span>`).join('')}</div><div class="stats-year-weeks">${weeks.join('')}</div></div></div>
+    return `<div class="stats-year-scroll"><div class="stats-year-grid"><div class="stats-weekday-labels"><span aria-hidden="true"></span>${weekdays.map((d) => `<span>${d}</span>`).join('')}</div><div class="stats-year-weeks">${weeks.join('')}</div></div></div>
       <div class="stats-legend stats-heat-legend" aria-label="少ないARCから多いARC"><span>少</span><span class="stats-heat-scale" aria-hidden="true">${levels}</span><span>多</span></div>`;
   }
   function renderStats() {

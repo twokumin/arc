@@ -1150,18 +1150,17 @@ button.log-row:hover { background: #21221b; }
 .stats-year-grid { display: grid; grid-template-columns: 22px minmax(720px, 1fr); gap: 7px; min-width: 750px; }
 .stats-weekday-labels, .stats-week-column { display: grid; grid-template-rows: 16px repeat(7, 12px); gap: 4px; }
 .stats-weekday-labels { color: var(--text-soft); font-size: 9px; text-align: center; }
-.stats-weekday-labels span:first-child { visibility: hidden; }
-.stats-year-weeks { display: grid; grid-template-columns: repeat(53, minmax(9px, 1fr)); gap: 3px; }
-.stats-week-column { min-width: 9px; }
+.stats-year-weeks { display: grid; grid-template-columns: repeat(53, minmax(0, 1fr)); gap: 3px; min-width: 0; }
+.stats-week-column { min-width: 0; }
 .stats-month-label { color: var(--text-soft); font-size: 9px; white-space: nowrap; }
 .stats-cell, .stats-key.heat-key { background: #222722; }
-.stats-cell { display: block; width: 100%; height: 12px; min-height: 12px; padding: 0; border: 1px solid transparent; border-radius: 3px; transition: background-color .15s ease, border-color .15s ease; }
+.stats-cell { display: block; width: 100%; min-width: 0; height: 12px; min-height: 12px; padding: 0; border: 1px solid transparent; border-radius: 3px; transition: background-color .15s ease, border-color .15s ease; }
 .stats-cell:hover { border-color: var(--text-soft); }
 .stats-cell[aria-current="date"] { border-color: var(--accent); }
-.stats-calendar [data-level="1"], .stats-key[data-level="1"] { background: #303a2b; }
-.stats-calendar [data-level="2"], .stats-key[data-level="2"] { background: #414f34; }
-.stats-calendar [data-level="3"], .stats-key[data-level="3"] { background: #566b3e; }
-.stats-calendar [data-level="4"], .stats-key[data-level="4"] { background: #718b50; }
+.stats-year-grid [data-level="1"], .stats-key[data-level="1"] { background: #303a2b; }
+.stats-year-grid [data-level="2"], .stats-key[data-level="2"] { background: #414f34; }
+.stats-year-grid [data-level="3"], .stats-key[data-level="3"] { background: #566b3e; }
+.stats-year-grid [data-level="4"], .stats-key[data-level="4"] { background: #718b50; }
 .stats-cell.is-future { border: 1px dashed var(--line); background: transparent; color: var(--muted); }
 .stats-heat-legend { gap: 8px; }
 .stats-heat-scale .stats-key { width: 13px; height: 13px; }
