@@ -277,6 +277,16 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 650; letter-spacing: -.025e
 .group-join-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 17px; }
 .group-policy { color: var(--muted); font-size: 10px; margin: 8px 0 0; }
 .empty-event { color: var(--muted); padding: 12px 0; font-size: 11px; }
+.event-rule-copy,
+.event-rule-status { color: var(--muted); font-size: 11px; margin: 0 0 8px; }
+.event-rule-toggle { display: flex; align-items: center; gap: 9px; min-height: 46px; margin: 2px 0 9px; color: var(--text-soft); font-size: 12px; }
+.event-rule-toggle input { width: 20px; height: 20px; accent-color: var(--accent); }
+.event-rule-status { margin-bottom: 12px; }
+.event-joined-label { color: var(--accent); font-size: 11px; padding: 6px; }
+.event-cancel { color: var(--muted); font-size: 10px; min-height: 40px; }
+.event-time-input { width: 100%; min-height: 48px; margin-bottom: 10px; }
+.event-card { align-items: center; }
+.event-actions { min-width: 80px; }
 
 .settings-card { margin-bottom: 11px; padding: 17px; }
 .settings-card-heading { margin-bottom: 13px; }

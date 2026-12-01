@@ -1,3 +1,5 @@
+import { scoreArc } from './arc-scoring.js?v=1';
+
 if (window.top !== window.self) {
   try { window.top.location = window.self.location.href; }
   catch { document.documentElement.style.display = 'none'; }
@@ -17,6 +19,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let sessionToken = localStorage.getItem(TOKEN_KEY) || '';
   let pendingAccountAction = null;
   let groupDay = null;
+  let groupEventData = null;
   let likesForDay = { date: '', token: '', count: 0 };
   let groupPresence = { groupId: '', token: '', activities: [] };
   let presenceRead = 0;
@@ -41,6 +44,7 @@ document.addEventListener('DOMContentLoaded', () => {
       activities: defaults.activities.map((activity) => ({ ...activity })),
       records: [], current: null, goals: {}, groups: [], selectedGroup: '',
       reminder: { ...defaults.reminder }, shared: {}, remoteUser: null,
+      arcContext: { goals: {}, likes: {}, events: [] },
     };
   }
   function readStoredState(key) {
@@ -78,6 +82,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (key === STORE || key.startsWith(`${STORE}:`)) localStorage.removeItem(key);
       }
       state = freshState();
+      groupDay = null;
+      groupEventData = null;
     }
     state.remoteUser = { id: user.id, display_name: user.display_name };
     state.profile = user.display_name;
@@ -91,6 +97,8 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(TOKEN_KEY);
     sessionToken = '';
     state = freshState();
+    groupDay = null;
+    groupEventData = null;
     recordDayStatus = '';
     save();
     renderAll();
@@ -128,6 +136,12 @@ document.addEventListener('DOMContentLoaded', () => {
         rate_limit_unavailable: '保護機能の準備中です。時間をおいて試してください。',
         group_limit_reached: '参加できるグループ数の上限（50）に達しています。',
         group_full: 'このグループはメンバー上限（100人）に達しています。',
+        event_limit_reached: 'このグループに登録できる予定は最大40件です。',
+        invalid_event: '予定の日時は今から180日以内、24時間以内で設定してください。',
+        event_join_closed: 'この予定への参加受付は終了しました。',
+        event_started: '開始後の予定は削除・参加取消できません。',
+        event_not_found: '予定が見つかりません。更新してもう一度確認してください。',
+        host_only: 'この操作はグループのホストだけが行えます。',
       };
       const error = new Error(messages[data.error] || data.error || `API error (${response.status})`);
       error.code = data.error;
@@ -335,7 +349,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (result.deleted) {
         applyRecordDeletion(record.id, userId);
         notify('この記録は別の端末で削除済みです。');
-      } else markRecordSynced(userId, record);
+      } else {
+        markRecordSynced(userId, record);
+        const group = state.groups.find((item) => item.id === state.selectedGroup);
+        if (group) refreshGroupDay(group);
+        if ($('#screen-stats').classList.contains('is-active')) refreshStats();
+      }
     }
     catch (error) { notify(`記録は端末に保存済み。同期できません: ${error.message}`); }
   }
@@ -345,6 +364,8 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       await api('/v1/goals', { method: 'PUT', body: JSON.stringify({ period, period_key: key, text }) });
       if (userId) markGoalSynced(userId, period, key, text);
+      const group = state.groups.find((item) => item.id === state.selectedGroup);
+      if (group) refreshGroupDay(group);
     }
     catch (error) { notify(`目標は端末に保存済み。同期できません: ${error.message}`); }
   }
@@ -414,7 +435,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     save(); renderAll();
   }
-  function mergeRemoteRecords({ records = [], deleted_record_ids: deleted = [] }, userId, recordsAtRequest = null) {
+  function mergeArcContext(context) {
+    if (!context?.from || !context?.to) return;
+    const from = new Date(`${context.from}T00:00:00`).getTime();
+    const afterTo = new Date(`${context.to}T00:00:00`);
+    afterTo.setDate(afterTo.getDate() + 1);
+    const until = afterTo.getTime();
+    const current = state.arcContext || { goals: {}, likes: {}, events: [] };
+    const goals = { ...current.goals };
+    const likes = { ...current.likes };
+    for (const item of context.goals || []) goals[item.date] = item.text;
+    for (const item of context.likes || []) likes[item.date] = item.count;
+    const outside = (current.events || []).filter((item) => Date.parse(item.end) <= from || Date.parse(item.start) >= until);
+    state.arcContext = { goals, likes, events: [...outside, ...(context.events || [])] };
+  }
+  function mergeRemoteRecords({ records = [], deleted_record_ids: deleted = [], arc_context: arcContext }, userId, recordsAtRequest = null) {
+    mergeArcContext(arcContext);
     const sync = userId ? loadSyncState(userId) : null;
     const deletedIds = new Set(sync?.deletedRecordIds);
     for (const id of deleted) {
@@ -443,6 +479,11 @@ document.addEventListener('DOMContentLoaded', () => {
     renderTimeline();
     renderGroups();
     if ($('#screen-stats').classList.contains('is-active')) renderStats();
+    if (accountReady()) {
+      refreshRecordDay(selectedDate, ++recordDayRequest);
+      const group = state.groups.find((item) => item.id === state.selectedGroup);
+      if (group) refreshGroupDay(group);
+    }
   }
   async function refreshRecordDay(date, request) {
     const token = sessionToken;
@@ -543,11 +584,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const { count } = await api(`/v1/likes?date=${encodeURIComponent(date)}`);
       if (token !== sessionToken || date !== selectedDate) return;
       likesForDay = { date, token, count };
+      state.arcContext.likes = { ...(state.arcContext?.likes || {}), [date]: count };
+      save();
       renderTimeline();
     } catch { /* Activity records still render if reactions are unavailable. */ }
   }
   async function refreshGroupDay(group) {
-    if (!accountReady() || !group) { groupDay = null; renderGroups(); return; }
+    if (!accountReady() || !group) { groupDay = null; groupEventData = null; renderGroups(); return; }
     refreshGroupPresence(group.id);
     const date = selectedDate;
     const token = sessionToken;
@@ -555,13 +598,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const offset = new Date(`${date}T00:00:00`).getTimezoneOffset();
     const query = new URLSearchParams({ date, tz_offset: String(offset), week_key: periodKey('week'), month_key: periodKey('month') });
     try {
-      const result = await api(`/v1/groups/${encodeURIComponent(group.id)}/day?${query}`);
+      const [result, events] = await Promise.all([
+        api(`/v1/groups/${encodeURIComponent(group.id)}/day?${query}`),
+        api(`/v1/groups/${encodeURIComponent(group.id)}/events`),
+      ]);
       if (!isCurrent()) return;
       groupDay = result;
+      groupEventData = { groupId: group.id, events: events.events || [], goalPenaltyEnabled: events.goal_penalty_enabled !== false };
       renderGroups();
     } catch (error) {
       if (!isCurrent()) return;
       groupDay = null;
+      groupEventData = { groupId: group.id, events: [], goalPenaltyEnabled: true };
       renderGroups();
       notify(`グループを読み込めません: ${error.message}`);
     }
@@ -780,15 +828,19 @@ document.addEventListener('DOMContentLoaded', () => {
   function goalKey(period) { return `${period}:${periodKey(period)}`; }
   function setGoal(period) {
     const labels = { day: selectedDate === dayKey() ? '今日の目標' : 'この日の目標', week: '今週の目標', month: '今月の目標' };
-    openModal(labels[period], '続けやすいように、一言だけ決めておこう。', textField('目標', 'goal', state.goals[goalKey(period)] || '', '例：論文を1ページ読む'), (data) => {
+    const currentGoal = state.goals[goalKey(period)] || (period === 'day' ? state.arcContext?.goals?.[selectedDate] : '') || '';
+    openModal(labels[period], '続けやすいように、一言だけ決めておこう。', textField('目標', 'goal', currentGoal, '例：論文を1ページ読む'), (data) => {
       const value = data.get('goal').trim();
       if (!value) return false;
       state.goals[goalKey(period)] = value;
-      save(); renderGoals(); syncGoal(period, periodKey(period), value); notify('目標を保存したよ');
+      if (period === 'day') state.arcContext.goals = { ...(state.arcContext?.goals || {}), [selectedDate]: value };
+      save(); renderGoals(); renderTimeline();
+      if ($('#screen-stats').classList.contains('is-active')) renderStats();
+      syncGoal(period, periodKey(period), value); notify('目標を保存したよ');
     });
   }
   function renderGoals() {
-    const today = state.goals[`day:${selectedDate}`] || '';
+    const today = state.goals[`day:${selectedDate}`] || state.arcContext?.goals?.[selectedDate] || '';
     const label = selectedDate === dayKey() ? '今日の目標' : 'この日の目標';
     const button = $('#day-goal-button');
     $('#day-goal-label').textContent = label;
@@ -930,6 +982,29 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state.current && dayKey(new Date(state.current.start)) === selectedDate) list.push({ ...state.current, end: new Date().toISOString(), date: selectedDate, live: true });
     return list.sort((a, b) => new Date(a.start) - new Date(b.start));
   }
+  function dateBounds(date) {
+    const start = new Date(`${date}T00:00:00`);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    return [start.getTime(), end.getTime()];
+  }
+  function scoreDateArc(date, records = state.records, extra = {}) {
+    const [start, end] = dateBounds(date);
+    const source = [...records];
+    if (state.current) source.push({ ...state.current, end: new Date().toISOString() });
+    const eventWindows = extra.eventWindows || state.arcContext?.events || [];
+    const cachedLikes = date === likesForDay.date && likesForDay.token === sessionToken
+      ? likesForDay.count : state.arcContext?.likes?.[date] || 0;
+    return scoreArc({
+      records: source,
+      eventWindows,
+      start,
+      end,
+      hasGoal: Boolean(state.goals[`day:${date}`] || state.arcContext?.goals?.[date]),
+      goalPenaltyEnabled: extra.goalPenaltyEnabled !== false,
+      likes: extra.likes ?? cachedLikes,
+    });
+  }
   function formatTime(value) {
     return new Date(value).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
   }
@@ -964,17 +1039,18 @@ document.addEventListener('DOMContentLoaded', () => {
     if (empty.textContent !== emptyText) empty.textContent = emptyText;
     empty.classList.toggle('is-visible', records.length === 0);
     $('#arc-label').textContent = isToday ? '今日のARC' : 'この日のARC';
-    const completed = records.filter((r) => r.effective);
-    const minutes = completed.reduce((sum, r) => sum + Math.max(0, (new Date(r.end) - new Date(r.start)) / 60000), 0);
-    const arc = Math.floor(minutes / 5);
-    const likes = likesForDay.date === selectedDate && likesForDay.token === sessionToken ? likesForDay.count : 0;
-    $('#arc-score').textContent = String(arc + likes);
+    const score = scoreDateArc(selectedDate);
+    const arc = score.activityArc;
+    const minutes = score.activityMs / 60000;
+    const likes = likesForDay.date === selectedDate && likesForDay.token === sessionToken
+      ? likesForDay.count : state.arcContext?.likes?.[selectedDate] || 0;
+    $('#arc-score').textContent = String(score.total);
     $('#likes-count').textContent = String(likes);
     $('#daily-likes-card').classList.toggle('is-hidden', !isToday);
     if (isToday && accountReady()) {
       const day = dayKey();
       if (lastReportedMilestone.day !== day) lastReportedMilestone = { day, arc: 0 };
-      const milestone = Math.floor(arc / 10) * 10;
+      const milestone = Math.floor(score.total / 10) * 10;
       if (milestone >= 10 && milestone > lastReportedMilestone.arc) {
         lastReportedMilestone.arc = milestone;
         api('/v1/arc-milestones', { method: 'POST', body: JSON.stringify({ day, arc: milestone, tz_offset: new Date().getTimezoneOffset() }) }).catch(() => {
@@ -985,7 +1061,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const wholeMinutes = Math.floor(minutes);
     const hours = Math.floor(wholeMinutes / 60);
     $('#effective-time').textContent = hours ? `${hours}時間${wholeMinutes % 60}分` : `${wholeMinutes}分`;
-    $('#arc-bonus-label').textContent = likes ? `5分で1 ARC・いいね +${likes}` : '5分で1 ARC';
+    const ruleNotes = [score.penalized ? '目標なし −10%' : '目標設定済み', 'イベント中 ×1.2'];
+    if (likes) ruleNotes.push(`いいね +${likes}`);
+    $('#arc-bonus-label').textContent = `5分で1 ARC · ${ruleNotes.join(' · ')}`;
   }
   function openActivityModal(activity = null) {
     const isEdit = Boolean(activity);
@@ -1053,6 +1131,70 @@ document.addEventListener('DOMContentLoaded', () => {
     applyRecordDeletion(id, userId);
     notify('記録を削除しました。');
   }
+  function localDateTimeValue(timestamp) {
+    const date = new Date(timestamp - new Date(timestamp).getTimezoneOffset() * 60000);
+    return date.toISOString().slice(0, 16);
+  }
+  function openCreateEventModal(group) {
+    if (!accountReady()) return requireAccount(() => openCreateEventModal(group));
+    const start = new Date(Date.now() + 60 * 60000);
+    start.setMinutes(Math.ceil(start.getMinutes() / 15) * 15, 0, 0);
+    const end = new Date(start.getTime() + 60 * 60000);
+    const fields = `${textField('イベント名', 'title', '', '例：朝の勉強会')}
+      <label class="field-label" for="event-start">開始日時</label><input class="time-input event-time-input" type="datetime-local" id="event-start" name="start" value="${localDateTimeValue(start)}" required>
+      <label class="field-label" for="event-end">終了日時</label><input class="time-input event-time-input" type="datetime-local" id="event-end" name="end" value="${localDateTimeValue(end)}" required>
+      <p class="field-help">イベント中に記録したARC対象の時間が1.2倍になります。作成者は自動で参加します。</p>`;
+    openModal('予定を作成', '勉強会・合トレ・作業会など、仲間が参加できる時間を決めます。', fields, async (data) => {
+      const startDate = new Date(data.get('start'));
+      const endDate = new Date(data.get('end'));
+      if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= startDate) {
+        notify('終了日時は開始日時より後にしてください。');
+        return false;
+      }
+      try {
+        await api(`/v1/groups/${encodeURIComponent(group.id)}/events`, {
+          method: 'POST',
+          body: JSON.stringify({ title: data.get('title').trim(), start: startDate.toISOString(), end: endDate.toISOString() }),
+        });
+        await afterEventChange(group);
+        notify('予定を作成しました。');
+      } catch (error) {
+        notify(`予定を作成できません: ${error.message}`);
+        return false;
+      }
+    }, '予定を作成');
+  }
+  async function afterEventChange(group) {
+    await refreshGroupDay(group);
+    await refreshRecordDay(selectedDate, ++recordDayRequest);
+    if ($('#screen-stats').classList.contains('is-active')) await refreshStats();
+  }
+  function renderGroupEvents(group) {
+    const data = groupEventData?.groupId === group.id ? groupEventData : null;
+    const events = data?.events || [];
+    const cards = events.map((item) => {
+      const start = new Date(item.start);
+      const end = new Date(item.end);
+      const dateLabel = start.toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+      const endLabel = end.toLocaleString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+      const actions = item.can_join
+        ? `<button class="event-join" type="button" data-event-join="${escapeHtml(group.id)}" data-event-id="${escapeHtml(item.id)}">参加する</button>`
+        : item.can_leave
+          ? `<button class="event-join is-joined" type="button" data-event-leave="${escapeHtml(group.id)}" data-event-id="${escapeHtml(item.id)}">参加取消</button>`
+          : item.joined ? '<span class="event-joined-label">参加予定</span>' : '';
+      const cancel = item.can_cancel ? `<button class="text-button event-cancel" type="button" data-event-cancel="${escapeHtml(group.id)}" data-event-id="${escapeHtml(item.id)}">削除</button>` : '';
+      return `<article class="event-card"><div class="event-date-box"><strong>${start.getDate()}</strong><span>${start.toLocaleDateString('ja-JP', { weekday: 'short' })}</span></div>
+        <div class="event-main"><h4>${escapeHtml(item.title)}</h4><p>${dateLabel}–${endLabel}</p><p class="event-members">${item.participant_count}人参加</p></div>
+        <div class="event-actions">${actions}${cancel}</div></article>`;
+    }).join('');
+    const penaltyEnabled = data?.goalPenaltyEnabled !== false;
+    const rule = group.is_host
+      ? `<label class="event-rule-toggle"><input type="checkbox" data-goal-penalty="${escapeHtml(group.id)}" ${penaltyEnabled ? 'checked' : ''}><span>このグループでは、今日の目標が空欄ならARCを10%減らす</span></label>`
+      : `<p class="event-rule-status">このグループの目標未入力ペナルティ：${penaltyEnabled ? 'オン' : 'オフ'}</p>`;
+    return `<section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div>
+      <p class="event-rule-copy">参加したイベント中のARC対象活動は1.2倍。いいねは1件につき+1 ARC。</p>${rule}
+      <div class="event-list">${cards || '<p class="empty-event">予定はまだありません。日時を決めて仲間を誘おう。</p>'}</div></section>`;
+  }
   function renderGroups() {
     const switcher = $('#group-switcher');
     switcher.innerHTML = state.groups.map((g) => `<button class="group-pill ${g.id === state.selectedGroup ? 'is-active' : ''}" data-select-group="${escapeHtml(g.id)}">${escapeHtml(g.name)}</button>`).join('');
@@ -1081,8 +1223,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const shared = Boolean(m.sharing_enabled);
       const records = own && !shared ? state.records.filter((r) => r.date === selectedDate)
         : dayRecords.filter((r) => r.user_id === m.id && (!own || !deletedIds.has(r.id)));
-      const seconds = records.reduce((sum, r) => sum + (r.effective ? Math.max(0, (new Date(r.ends_at || r.end) - new Date(r.starts_at || r.start)) / 1000) : 0), 0);
-      const arc = Math.floor(seconds / 300);
+      const dayMember = groupDay?.members?.find((member) => member.id === m.id);
+      const arc = own && !shared ? scoreDateArc(selectedDate).total : dayMember?.arc;
       const goalItems = goals.filter((g) => g.user_id === m.id && g.text).map((g) => `<small>${{ day: '今日', week: '今週', month: '今月' }[g.period]}：${escapeHtml(g.text)}</small>`).join('');
       const timeline = shared || own ? `<div class="member-timeline-preview" role="img" aria-label="${selectedDate === dayKey() ? '今日' : 'この日'}の活動時間">${records.map((r) => {
         const dayStart = new Date(`${selectedDate}T00:00:00`);
@@ -1095,7 +1237,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }).join('')}</div>` : `<p class="member-state">タイムラインは非共有</p>`;
       const like = !own && shared && selectedDate === dayKey() ? `<button class="like-button" data-like-group="${escapeHtml(group.id)}" data-like-user="${escapeHtml(m.id)}">${inlineIcon('heart')} いいね</button>` : '';
       const remove = group.is_host && !own ? `<button class="activity-row-delete" data-member-remove="${escapeHtml(group.id)}" data-user-id="${escapeHtml(m.id)}">メンバーを削除</button>` : '';
-      return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${shared || own ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
+      return `<article class="member-card" data-presence-member="${escapeHtml(m.id)}"><div class="member-top"><span class="member-avatar ${own ? 'self' : ''}">${escapeHtml((m.display_name || '？').slice(0, 1))}<span class="member-flame" aria-hidden="true" hidden>🔥</span></span><div class="member-meta"><span class="member-name">${escapeHtml(m.display_name)}</span><span class="member-presence" hidden></span><span class="member-state">${own ? 'あなた' : shared ? 'タイムライン共有中' : '目標のみ共有中'}</span>${goalItems}</div><strong class="member-arc">${(shared || own) && Number.isInteger(arc) ? `${arc} ARC` : '—'}</strong></div>${timeline}<div class="member-card-actions"><span>${shared || own ? (selectedDate === dayKey() ? '今日の記録' : 'この日の記録') : '共有オフ'}</span>${like}${remove}</div></article>`;
     }).join('');
     const hostActions = group.is_host ? `<div class="group-banner-actions">
       <button class="button button-outline button-small" type="button" data-group-rename="${escapeHtml(group.id)}">名前変更</button>
@@ -1106,7 +1248,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const hasSharedMember = members.some((m) => m.id !== selfId && m.sharing_enabled);
     memberList.innerHTML = memberCards || '<p class="empty-event">メンバーはいません。</p>';
     if (!hasSharedMember) memberList.insertAdjacentHTML('beforeend', '<button class="button button-outline button-small" type="button" data-preview-like>いいねを試す</button>');
-    footer.innerHTML = `<section class="group-section"><div class="group-section-heading"><h3>予定</h3><button class="button button-outline button-small" data-create-event="${escapeHtml(group.id)}">${inlineIcon('plus')} 作成</button></div><p class="empty-event">予定を作成して、仲間を誘おう。</p></section>
+    footer.innerHTML = `${renderGroupEvents(group)}
       <div class="group-join-row">${group.is_host ? `<button class="button button-outline button-small" data-group-delete="${escapeHtml(group.id)}">グループを削除</button>` : `<button class="button button-outline button-small" data-group-leave="${escapeHtml(group.id)}">グループを退出</button>`}</div>
       <p class="group-policy">目標はメンバーに共有されます。いまの活動・過去の記録・ARCは、共有をオンにしたメンバー分だけ表示されます。</p>`;
     renderGroupPresence();
@@ -1210,29 +1352,33 @@ document.addEventListener('DOMContentLoaded', () => {
     return dates;
   }
   function collectStatistics(days, records, todayKey, includeTimeBands) {
-    const byDate = new Map(days.map((day) => [day.key, day]));
     const activities = new Map();
     for (const record of records) {
-      const start = new Date(record.start);
-      const end = new Date(record.end);
-      const minutes = (end - start) / 60000;
-      if (!Number.isFinite(minutes) || minutes <= 0) continue;
-      const startsOn = dayKey(start);
-      const endsOn = dayKey(end);
-      const day = byDate.get(startsOn);
+      const startMs = Date.parse(record.start ?? record.starts_at);
+      const endMs = Date.parse(record.end ?? record.ends_at);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
       const effective = record.effective !== false;
-      if (day && startsOn <= todayKey) {
-        day.minutes += minutes;
-        if (effective) day.effectiveMinutes += minutes;
-        activities.set(record.name, (activities.get(record.name) || 0) + minutes);
-      }
-      if (!includeTimeBands) continue;
       for (const chartDay of days) {
-        if (chartDay.key < startsOn || chartDay.key > endsOn) continue;
-        const left = positionInDay(start, chartDay.key);
-        const width = positionInDay(end, chartDay.key) - left;
-        if (width > 0) chartDay.segments.push({ left, width, effective });
+        if (chartDay.key > todayKey) continue;
+        const [dayStart, dayEnd] = dateBounds(chartDay.key);
+        const clippedStart = Math.max(startMs, dayStart);
+        const clippedEnd = Math.min(endMs, dayEnd, chartDay.key === todayKey ? Date.now() : dayEnd);
+        const duration = Math.max(0, clippedEnd - clippedStart);
+        if (!duration) continue;
+        const minutes = duration / 60000;
+        chartDay.minutes += minutes;
+        if (effective) chartDay.effectiveMinutes += minutes;
+        activities.set(record.name || record.activity_name, (activities.get(record.name || record.activity_name) || 0) + minutes);
+        if (includeTimeBands) {
+          const left = (clippedStart - dayStart) / (dayEnd - dayStart) * 100;
+          const width = (clippedEnd - clippedStart) / (dayEnd - dayStart) * 100;
+          chartDay.segments.push({ left, width, effective });
+        }
       }
+    }
+    for (const day of days) {
+      if (day.key <= todayKey) day.arc = scoreDateArc(day.key, records).activityArc
+        + Math.min(5, Number(state.arcContext?.likes?.[day.key] || 0));
     }
     return {
       minutes: days.reduce((sum, day) => sum + day.minutes, 0),
@@ -1247,7 +1393,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (localDate > key) return 100;
     return (date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60) / 14.4;
   }
-  function statsDayArc(day) { return Math.floor(day.effectiveMinutes / 5); }
+  function statsDayArc(day) { return day.arc ?? Math.floor(day.effectiveMinutes / 5); }
   function statsDuration(minutes) {
     if (minutes > 0 && minutes < 1) return '1分未満';
     const whole = Math.floor(minutes);
@@ -1300,7 +1446,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const todayKey = dayKey(today);
     const days = statisticsDates(today);
     const month = statsView === 'month';
-    const summary = collectStatistics(days, state.records, todayKey, !month);
+    const summaryRecords = [...state.records];
+    if (state.current) summaryRecords.push({ ...state.current, end: new Date().toISOString() });
+    const summary = collectStatistics(days, summaryRecords, todayKey, !month);
     const formatDate = (day) => `${day.date.getMonth() + 1}/${day.date.getDate()}`;
     const rangeLabel = month
       ? days[0].date.toLocaleDateString('ja-JP', { year: 'numeric', month: 'long' })
@@ -1552,7 +1700,13 @@ document.addEventListener('DOMContentLoaded', () => {
       like.disabled = true;
       const { likeGroup, likeUser } = like.dataset;
       api('/v1/likes', { method: 'POST', body: JSON.stringify({ group_id: likeGroup, receiver_id: likeUser, tz_offset: new Date().getTimezoneOffset() }) })
-        .then(() => { like.classList.add('is-liked'); like.textContent = 'いいね済み'; notify('いいねを送ったよ'); })
+        .then(async () => {
+          like.classList.add('is-liked'); like.textContent = 'いいね済み';
+          await refreshReceivedLikes();
+          const group = state.groups.find((item) => item.id === likeGroup);
+          if (group) refreshGroupDay(group);
+          notify('いいねを送ったよ');
+        })
         .catch((error) => {
           like.disabled = false;
           notify(error.code === 'daily_like_limit_or_duplicate' ? 'すでに送信済みか、相手が今日の上限に達しています。' : 'いいねを送信できませんでした。');
@@ -1571,7 +1725,50 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
     const eventButton = event.target.closest('[data-create-event]');
-    if (eventButton) openModal('予定を作成', '勉強会・合トレ・作業会など。', `${textField('予定名', 'name', '', '例：朝の作業会')}<label class="field-label" for="event-start">日時</label><input class="text-input" type="datetime-local" id="event-start" name="start" required>`, (data) => { notify(`「${data.get('name')}」を予定に追加したよ（端末内の試作）`); });
+    if (eventButton) {
+      const group = state.groups.find((item) => item.id === eventButton.dataset.createEvent);
+      if (group) openCreateEventModal(group);
+      return;
+    }
+    const eventJoin = event.target.closest('[data-event-join], [data-event-leave]');
+    if (eventJoin) {
+      const groupId = eventJoin.dataset.eventJoin || eventJoin.dataset.eventLeave;
+      const group = state.groups.find((item) => item.id === groupId);
+      if (!group) return;
+      const joining = Boolean(eventJoin.dataset.eventJoin);
+      eventJoin.disabled = true;
+      api(`/v1/groups/${encodeURIComponent(groupId)}/events/${encodeURIComponent(eventJoin.dataset.eventId)}/participation`, { method: joining ? 'PUT' : 'DELETE' })
+        .then(async () => { await afterEventChange(group); notify(joining ? 'イベントに参加しました。' : '参加を取り消しました。'); })
+        .catch((error) => notify(`参加状態を変更できません: ${error.message}`));
+      return;
+    }
+    const eventCancel = event.target.closest('[data-event-cancel]');
+    if (eventCancel) {
+      const group = state.groups.find((item) => item.id === eventCancel.dataset.eventCancel);
+      const item = groupEventData?.events?.find((entry) => entry.id === eventCancel.dataset.eventId);
+      if (!group || !item) return;
+      return confirmDestructive('予定を削除', `「${item.title}」をグループの予定から削除します。`, '予定を削除', async () => {
+        await api(`/v1/groups/${encodeURIComponent(group.id)}/events/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        await afterEventChange(group);
+        notify('予定を削除しました。');
+      });
+    }
+  });
+  $('#group-content').addEventListener('change', async (event) => {
+    const groupId = event.target.dataset.goalPenalty;
+    if (!groupId) return;
+    try {
+      const result = await api(`/v1/groups/${encodeURIComponent(groupId)}/arc-rules`, {
+        method: 'PATCH', body: JSON.stringify({ goal_penalty_enabled: event.target.checked }),
+      });
+      groupEventData = { ...groupEventData, groupId, goalPenaltyEnabled: result.goal_penalty_enabled };
+      const group = state.groups.find((item) => item.id === groupId);
+      if (group) await afterEventChange(group);
+      notify('グループのARCルールを更新しました。');
+    } catch (error) {
+      event.target.checked = !event.target.checked;
+      notify(`ルールを変更できません: ${error.message}`);
+    }
   });
   $('#sharing-settings').addEventListener('change', async (event) => {
     const id = event.target.dataset.shareToggle; if (!id) return;

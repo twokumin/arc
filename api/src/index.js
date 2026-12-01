@@ -1,4 +1,5 @@
 import { sendWebPush } from './web-push.js';
+import { scoreArc } from '../../arc-scoring.js';
 
 const SESSION_DAYS = 90;
 const INVITE_HOURS = 1;
@@ -232,6 +233,98 @@ async function handle(request, env) {
 
   const user = await auth(request, env);
   if (!user) return json({ error: 'authentication_required' }, 401, cors);
+  const eventListMatch = path.match(/^\/v1\/groups\/([^/]+)\/events$/);
+  const eventItemMatch = path.match(/^\/v1\/groups\/([^/]+)\/events\/([^/]+)$/);
+  const eventParticipationMatch = path.match(/^\/v1\/groups\/([^/]+)\/events\/([^/]+)\/participation$/);
+  const arcRulesMatch = path.match(/^\/v1\/groups\/([^/]+)\/arc-rules$/);
+  if (eventListMatch || eventItemMatch || eventParticipationMatch || arcRulesMatch) {
+    const groupId = (eventListMatch || eventItemMatch || eventParticipationMatch || arcRulesMatch)[1];
+    if (!(await member(env, groupId, user.id))) return json({ error: 'not_a_member' }, 403, cors);
+    if (eventListMatch && method === 'GET') {
+      const [events, rule, group] = await Promise.all([
+        env.DB.prepare(`SELECT e.id, e.title, e.starts_at, e.ends_at, e.created_by, ep.joined_at, ep.left_at,
+          (SELECT COUNT(*) FROM group_event_participants p JOIN group_members m ON m.group_id = e.group_id AND m.user_id = p.user_id
+            WHERE p.event_id = e.id AND p.left_at IS NULL) AS participant_count
+          FROM group_events e LEFT JOIN group_event_participants ep ON ep.event_id = e.id AND ep.user_id = ?
+          WHERE e.group_id = ? AND e.ends_at >= datetime('now', '-7 days')
+          ORDER BY CASE WHEN e.ends_at >= datetime('now') THEN 0 ELSE 1 END, e.starts_at LIMIT 80`).bind(user.id, groupId).all(),
+        env.DB.prepare('SELECT goal_penalty_enabled FROM group_arc_rules WHERE group_id = ?').bind(groupId).first(),
+        env.DB.prepare('SELECT host_user_id FROM groups WHERE id = ?').bind(groupId).first(),
+      ]);
+      const now = Date.now();
+      return json({
+        events: events.results.map((event) => ({
+          id: event.id, title: event.title, start: event.starts_at, end: event.ends_at,
+          joined: Boolean(event.joined_at && !event.left_at), participant_count: event.participant_count || 0,
+          can_join: Date.parse(event.ends_at) > now && !(event.joined_at && !event.left_at),
+          can_leave: Boolean(event.joined_at && !event.left_at && Date.parse(event.starts_at) > now),
+          can_cancel: Date.parse(event.starts_at) > now && (event.created_by === user.id || group?.host_user_id === user.id),
+        })),
+        goal_penalty_enabled: rule ? Boolean(rule.goal_penalty_enabled) : true,
+      }, 200, cors);
+    }
+    if (arcRulesMatch && method === 'PATCH') {
+      const group = await env.DB.prepare('SELECT host_user_id FROM groups WHERE id = ?').bind(groupId).first();
+      if (!group || group.host_user_id !== user.id) return json({ error: 'host_only' }, 403, cors);
+      const data = await body();
+      if (typeof data?.goal_penalty_enabled !== 'boolean') return json({ error: 'invalid_arc_rules' }, 400, cors);
+      await env.DB.prepare(`INSERT INTO group_arc_rules (group_id, goal_penalty_enabled) VALUES (?, ?)
+        ON CONFLICT(group_id) DO UPDATE SET goal_penalty_enabled = excluded.goal_penalty_enabled,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(groupId, data.goal_penalty_enabled ? 1 : 0).run();
+      return json({ goal_penalty_enabled: data.goal_penalty_enabled }, 200, cors);
+    }
+    if (eventListMatch && method === 'POST') {
+      const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `group-event-create:${user.id}`, cors);
+      if (limited) return limited;
+      const data = await body();
+      const title = cleanName(data?.title, 80);
+      const start = safeDate(data?.start);
+      const end = safeDate(data?.end);
+      const duration = start && end ? Date.parse(end) - Date.parse(start) : 0;
+      if (!title || !start || !end || duration <= 0 || duration > 86400000
+        || Date.parse(start) < Date.now() - 60000 || Date.parse(start) > Date.now() + 180 * 86400000) {
+        return json({ error: 'invalid_event' }, 400, cors);
+      }
+      const id = uuid();
+      const created = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO group_events (id, group_id, created_by, title, starts_at, ends_at)
+          SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM group_events WHERE group_id = ? AND ends_at > ?) < 40`)
+          .bind(id, groupId, user.id, title, start, end, groupId, new Date().toISOString()),
+        env.DB.prepare('INSERT INTO group_event_participants (event_id, user_id) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM group_events WHERE id = ?)')
+          .bind(id, user.id, id),
+      ]);
+      if (!created[0].meta.changes) return json({ error: 'event_limit_reached' }, 409, cors);
+      return json({ id }, 201, cors);
+    }
+    if (eventItemMatch && method === 'DELETE') {
+      const [, , eventId] = eventItemMatch;
+      const event = await env.DB.prepare('SELECT created_by, starts_at FROM group_events WHERE id = ? AND group_id = ?').bind(eventId, groupId).first();
+      if (!event) return json({ error: 'event_not_found' }, 404, cors);
+      const group = await env.DB.prepare('SELECT host_user_id FROM groups WHERE id = ?').bind(groupId).first();
+      if (Date.parse(event.starts_at) <= Date.now()) return json({ error: 'event_started' }, 409, cors);
+      if (event.created_by !== user.id && group?.host_user_id !== user.id) return json({ error: 'host_only' }, 403, cors);
+      await env.DB.prepare('DELETE FROM group_events WHERE id = ? AND group_id = ?').bind(eventId, groupId).run();
+      return json({ ok: true }, 200, cors);
+    }
+    if (eventParticipationMatch && (method === 'PUT' || method === 'DELETE')) {
+      const [, , eventId] = eventParticipationMatch;
+      const event = await env.DB.prepare('SELECT starts_at, ends_at FROM group_events WHERE id = ? AND group_id = ?').bind(eventId, groupId).first();
+      if (!event) return json({ error: 'event_not_found' }, 404, cors);
+      if (method === 'PUT') {
+        const limited = await rateLimit(env, 'ACCOUNT_CREATE_LIMITER', `group-event-join:${user.id}`, cors);
+        if (limited) return limited;
+        if (Date.parse(event.ends_at) <= Date.now()) return json({ error: 'event_join_closed' }, 409, cors);
+        await env.DB.prepare(`INSERT INTO group_event_participants (event_id, user_id) VALUES (?, ?)
+          ON CONFLICT(event_id, user_id) DO UPDATE SET joined_at = excluded.joined_at, left_at = NULL`)
+          .bind(eventId, user.id).run();
+        return json({ ok: true }, 200, cors);
+      }
+      if (Date.parse(event.starts_at) <= Date.now()) return json({ error: 'event_started' }, 409, cors);
+      await env.DB.prepare('UPDATE group_event_participants SET left_at = ? WHERE event_id = ? AND user_id = ? AND left_at IS NULL')
+        .bind(new Date().toISOString(), eventId, user.id).run();
+      return json({ ok: true }, 200, cors);
+    }
+  }
   if (path === '/v1/session' && method === 'DELETE') {
     const authorization = request.headers.get('authorization') || '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
@@ -375,16 +468,27 @@ async function handle(request, env) {
     const dayStart = Date.UTC(year, month - 1, date) + offset * 60000;
     const dayEnd = dayStart + 86400000;
     const now = Date.now();
-    const records = await env.DB.prepare(`SELECT starts_at, ends_at FROM timeline_records
+    const [records, eventRows, goal, likes] = await env.DB.batch([
+      env.DB.prepare(`SELECT starts_at AS start, ends_at AS end, effective FROM timeline_records
       WHERE user_id = ? AND effective = 1 AND starts_at < ? AND ends_at > ? AND starts_at < ?`)
-      .bind(user.id, new Date(dayEnd).toISOString(), new Date(dayStart).toISOString(), new Date(now).toISOString()).all();
-    const effectiveMs = records.results.reduce((sum, record) => {
-      const start = Math.max(Date.parse(record.starts_at), dayStart);
-      const end = Math.min(Date.parse(record.ends_at), dayEnd, now);
-      return sum + Math.max(0, end - start);
-    }, 0);
-    const likes = await env.DB.prepare('SELECT COUNT(*) AS count FROM likes WHERE receiver_id = ? AND day = ?').bind(user.id, day).first();
-    const actualArc = Math.floor(effectiveMs / 300000) + Math.min(5, likes?.count || 0);
+        .bind(user.id, new Date(dayEnd).toISOString(), new Date(dayStart).toISOString(), new Date(now).toISOString()),
+      env.DB.prepare(`SELECT e.starts_at, e.ends_at, p.joined_at, p.left_at FROM group_events e
+        JOIN group_event_participants p ON p.event_id = e.id AND p.user_id = ?
+        JOIN group_members m ON m.group_id = e.group_id AND m.user_id = p.user_id
+        WHERE e.starts_at < ? AND e.ends_at > ? AND (p.left_at IS NULL OR p.left_at > ?)`)
+        .bind(user.id, new Date(dayEnd).toISOString(), new Date(dayStart).toISOString(), new Date(dayStart).toISOString()),
+      env.DB.prepare(`SELECT 1 AS has_goal FROM daily_goals WHERE user_id = ? AND period = 'day' AND period_key = ? AND length(trim(text)) > 0`).bind(user.id, day),
+      env.DB.prepare('SELECT COUNT(*) AS count FROM likes WHERE receiver_id = ? AND day = ?').bind(user.id, day),
+    ]);
+    const eventWindows = eventRows.results.map((event) => ({
+      start: new Date(Math.max(Date.parse(event.starts_at), Date.parse(event.joined_at))).toISOString(),
+      end: new Date(Math.min(Date.parse(event.ends_at), event.left_at ? Date.parse(event.left_at) : Date.parse(event.ends_at), now)).toISOString(),
+    }));
+    const actualArc = scoreArc({
+      records: records.results.map((record) => ({ ...record, end: new Date(Math.min(Date.parse(record.end), now)).toISOString() })),
+      eventWindows, start: dayStart, end: Math.min(dayEnd, now),
+      hasGoal: Boolean(goal.results[0]?.has_goal), goalPenaltyEnabled: true, likes: Math.min(5, likes.results[0]?.count || 0),
+    }).total;
     if (arc > actualArc) return json({ error: 'milestone_not_reached' }, 409, cors);
     const milestone = arc;
     const updated = await env.DB.prepare(`INSERT INTO arc_milestones (user_id, day, milestone) VALUES (?, ?, ?)
@@ -530,7 +634,37 @@ async function handle(request, env) {
         WHERE r.starts_at < ? AND r.ends_at > ? ORDER BY r.starts_at`).bind(groupId, end, start).all();
       records = result.results;
     }
-    return json({ members: members.results.map((m) => ({ ...m, sharing_enabled: Boolean(m.sharing_enabled) })), goals: goals.results, records }, 200, cors);
+    const rule = await env.DB.prepare('SELECT goal_penalty_enabled FROM group_arc_rules WHERE group_id = ?').bind(groupId).first();
+    const eventRows = await env.DB.prepare(`SELECT p.user_id, e.starts_at, e.ends_at, p.joined_at, p.left_at
+      FROM group_events e JOIN group_event_participants p ON p.event_id = e.id
+      JOIN group_members m ON m.group_id = e.group_id AND m.user_id = p.user_id
+      WHERE e.group_id = ? AND e.starts_at < ? AND e.ends_at > ? AND (p.left_at IS NULL OR p.left_at > ?)`)
+      .bind(groupId, end, start, start).all();
+    const likeRows = await env.DB.prepare(`SELECT l.receiver_id AS user_id, COUNT(*) AS count
+      FROM likes l JOIN group_members m ON m.group_id = ? AND m.user_id = l.receiver_id
+      WHERE l.day = ? GROUP BY l.receiver_id`).bind(groupId, date).all();
+    const goalsByUser = new Map();
+    for (const goal of goals.results) {
+      if (goal.period === 'day' && goal.text) goalsByUser.set(goal.user_id, true);
+    }
+    const eventsByUser = new Map();
+    for (const event of eventRows.results) {
+      const items = eventsByUser.get(event.user_id) || [];
+      items.push({ start: new Date(Math.max(Date.parse(event.starts_at), Date.parse(event.joined_at))).toISOString(),
+        end: new Date(Math.min(Date.parse(event.ends_at), event.left_at ? Date.parse(event.left_at) : Date.parse(event.ends_at))).toISOString() });
+      eventsByUser.set(event.user_id, items);
+    }
+    const likesByUser = new Map(likeRows.results.map((row) => [row.user_id, Math.min(5, row.count || 0)]));
+    const groupGoalPenaltyEnabled = rule ? Boolean(rule.goal_penalty_enabled) : true;
+    const membersWithArc = members.results.map((m) => {
+      const visible = Boolean(m.sharing_enabled);
+      const userRecords = visible ? records.filter((record) => record.user_id === m.id) : [];
+      const startMs = Date.parse(start); const endMs = Date.parse(end);
+      const arc = visible ? scoreArc({ records: userRecords, eventWindows: eventsByUser.get(m.id) || [], start: startMs, end: endMs,
+        hasGoal: goalsByUser.has(m.id), goalPenaltyEnabled: groupGoalPenaltyEnabled, likes: likesByUser.get(m.id) || 0 }).total : null;
+      return { ...m, sharing_enabled: visible, arc };
+    });
+    return json({ members: membersWithArc, goals: goals.results, records, goal_penalty_enabled: groupGoalPenaltyEnabled }, 200, cors);
   }
   if (path === '/v1/invites/redeem' && method === 'POST') {
     const limited = await rateLimit(env, 'INVITE_REDEEM_LIMITER', `user:${user.id}`, cors);
@@ -582,11 +716,34 @@ async function handle(request, env) {
     const rangeEnd = new Date(`${lastDay}T00:00:00.000Z`).getTime() + offset * 60000 + 86400000;
     const [records, deletions] = await env.DB.batch([
       env.DB.prepare(`SELECT id, activity_name AS name, starts_at AS start, ends_at AS end, effective, edited FROM timeline_records
-        WHERE user_id = ? AND starts_at >= ? AND starts_at < ? ORDER BY starts_at`)
-        .bind(user.id, new Date(localMidnight).toISOString(), new Date(rangeEnd).toISOString()),
+        WHERE user_id = ? AND starts_at < ? AND ends_at > ? ORDER BY starts_at`)
+        .bind(user.id, new Date(rangeEnd).toISOString(), new Date(localMidnight).toISOString()),
       env.DB.prepare('SELECT record_id FROM deleted_timeline_records WHERE user_id = ?').bind(user.id),
     ]);
-    return json({ records: records.results, deleted_record_ids: deletions.results.map((row) => row.record_id) }, 200, cors);
+    const firstKey = date || from;
+    const lastKey = date || to;
+    const [goals, likes, eventRows] = await env.DB.batch([
+      env.DB.prepare(`SELECT period_key, text FROM daily_goals WHERE user_id = ? AND period = 'day' AND period_key >= ? AND period_key <= ?`).bind(user.id, firstKey, lastKey),
+      env.DB.prepare('SELECT day, COUNT(*) AS count FROM likes WHERE receiver_id = ? AND day >= ? AND day <= ? GROUP BY day').bind(user.id, firstKey, lastKey),
+      env.DB.prepare(`SELECT e.starts_at, e.ends_at, p.joined_at, p.left_at FROM group_events e
+        JOIN group_event_participants p ON p.event_id = e.id AND p.user_id = ?
+        JOIN group_members m ON m.group_id = e.group_id AND m.user_id = p.user_id
+        WHERE e.starts_at < ? AND e.ends_at > ? AND (p.left_at IS NULL OR p.left_at > ?)`)
+        .bind(user.id, new Date(rangeEnd).toISOString(), new Date(localMidnight).toISOString(), new Date(localMidnight).toISOString()),
+    ]);
+    const eventWindows = eventRows.results.map((event) => ({
+      start: new Date(Math.max(Date.parse(event.starts_at), Date.parse(event.joined_at))).toISOString(),
+      end: new Date(Math.min(Date.parse(event.ends_at), event.left_at ? Date.parse(event.left_at) : Date.parse(event.ends_at))).toISOString(),
+    }));
+    return json({
+      records: records.results, deleted_record_ids: deletions.results.map((row) => row.record_id),
+      arc_context: {
+        from: firstKey, to: lastKey,
+        goals: goals.results.map((row) => ({ date: row.period_key, text: row.text })),
+        likes: likes.results.map((row) => ({ date: row.day, count: Math.min(5, row.count || 0) })),
+        events: eventWindows,
+      },
+    }, 200, cors);
   }
   if (path === '/v1/records' && method === 'DELETE') {
     const data = await body();
